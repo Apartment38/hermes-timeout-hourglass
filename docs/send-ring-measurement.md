@@ -35,18 +35,59 @@ The overlay it paints is `position: fixed`, `pointer-events: none`, `aria-hidden
 lives in the plugin's own subtree. `getBoundingClientRect()` is the only operation
 performed on the button.
 
+## The rule this has to satisfy
+
+Admission rule 8, quoted in full rather than spliced, so nothing rests on my elision. Line
+wrapping is the only change, and the text was compared character for character against the
+canonical file at the pinned commit below. The quote names `eval` and `new Function` because
+the rule forbids them; a scanner reading this file may flag the match, and neither appears in
+the plugin's code.
+
+> **Desktop plugins stay inside the SDK surface.** A `desktop/plugin.js` runs in the Desktop
+> renderer with the app's full authority (the loader isolates errors, not capabilities), so a
+> listed one may only use the plugin SDK: no prototype patching of renderer or browser objects
+> (`Storage.prototype.y =`, `Object.defineProperty(...prototype`), which reviewers check by
+> hand (the lint does not); a bundled library setting fields on classes it declares itself
+> (three.js and the like) is fine, no `eval`/`new Function`, no `import()` of anything but
+> `@hermes/plugin-sdk` / `react` (app bundle chunks, blob or http URLs included), no script-tag
+> injection, no reaching into the app's internal stores or its own markup (querying
+> `data-slot` / `data-tour` / `data-sidebar` / `data-testid` elements from `document`, or a
+> `document.body` MutationObserver, to restyle, hide, click or rewrite core UI). `hermes
+> plugins validate` refuses these at admission (`desktop surface` check) and warns, for the
+> reviewer, on raw `window.hermesDesktop` bridge calls and on the app's markup selected any
+> other way (`[data-slot]`, `[data-tree-*]` in CSS text or `closest()`); a plugin that needs a
+> capability the SDK lacks asks for an SDK hook instead of patching around it.
+
+Where that text came from, and when:
+
+| | |
+| --- | --- |
+| Developer Guide page | https://hermes-agent.nousresearch.com/docs/developer-guide/plugins/catalog-submission#admission-rules |
+| Canonical rules file (pinned) | https://github.com/NousResearch/hermes-agent/blob/a428f5344f777ccafe389c79d5b09384abef1437/plugin-catalog/README.md |
+| Docs source for that page (pinned) | https://github.com/NousResearch/hermes-agent/blob/a428f5344f777ccafe389c79d5b09384abef1437/website/docs/developer-guide/plugins/catalog-submission.md |
+| Retrieved | 2026-12-02 |
+| Checked against | Hermes Agent v0.23.5, commit `a428f5344f777ccafe389c79d5b09384abef1437` |
+
+The guide states that its rules section mirrors the canonical file word for word, with a
+build test failing if the two drift apart, so the two links should always agree. Both were
+fetched at the pinned commit while writing this. The rules are edited over time: re-read
+them before trusting the table below, because this quote is a snapshot of one revision.
+
 ## Why this is not a rule 8 violation
+
+Each clause of the rule quoted above, against what this code does:
 
 | The rule forbids | This code |
 | --- | --- |
 | `data-slot` / `data-tour` / `data-sidebar` / `data-testid` selectors | plain `button[type="submit"]` |
 | selecting from `document` | scoped to the plugin's own `parentElement` |
 | restyling, hiding, clicking or rewriting core UI | reads geometry, writes nothing |
-| prototype patching, `eval`, `import()` of app chunks, `window.hermesDesktop` | none present |
+| prototype patching, `eval`, `import()` of app chunks, `window.hermesDesktop` | none of them used |
 
 `hermes plugins validate` reports `✓ desktop surface`, with no warning. The remaining
-exposure is judgment: the rule's opening words ("its own markup") are broader than its
-examples, and it names "the app's markup selected any other way" as a warning category.
+exposure is judgment: the clause "its own markup" is broader than the examples that follow
+it, and the rule names "the app's markup selected any other way" as a warning category, which
+a tag selector falls under even though the check stayed quiet.
 
 ## Failure mode
 

@@ -1,0 +1,171 @@
+# Hermes Hourglass
+
+An animated timer for the Hermes desktop app that appears whenever the agent is
+blocked waiting on a human: answering a clarifying question, approving a command,
+or entering a password.
+
+![The ring presets, the composer chip and the send button ring, rendered from the real components](docs/preview.png)
+
+The image above is produced by `node scripts/preview.mjs`, which renders the actual
+`src/core.js` and `src/ui.js` output into a page. It is not a mockup, and it is not a
+screenshot of the app.
+
+## What it shows
+
+Two placements, each switched on and off independently:
+
+| Placement | Where it appears | Default |
+|---|---|---|
+| Chat chip | A banner strip directly above the message input, in the chat column | on |
+| Send ring | A ring drawn around the composer's send button | on |
+
+The ring starts **full** and depletes clockwise from 12 o'clock as the deadline
+approaches. The remaining arc is one colour: the colour of the band the remaining
+fraction falls into.
+
+| Band | Remaining time | Slot |
+|---|---|---|
+| 0 | 100% to 75% | 1 |
+| 1 | 75% to 50% | 2 |
+| 2 | 50% to 25% | 3 |
+| 3 | 25% to 0% | 4 |
+
+Colour changes at each threshold cross with a short fade, so the ring steps down
+rather than snapping.
+
+### Presets
+
+Each preset writes all four slots. Afterwards every slot stays editable on its own.
+
+| Preset | Slot 1 | Slot 2 | Slot 3 | Slot 4 |
+|---|---|---|---|---|
+| `solid` | accent | accent | accent | accent |
+| `two` | accent | accent | accent | red |
+| `three` | green | yellow | yellow | red |
+| `four` (default) | accent | green | yellow | red |
+
+A slot holds either a theme token (`accent`, `green`, `yellow`, `red`) or a literal
+`#rrggbb`. Tokens resolve to the app's theme variables, so the timer matches whatever
+theme is active; a hex value overrides that slot only.
+
+### No deadline
+
+Clarify questions and approvals carry a deadline. When a wait has none, the plugin
+does not invent one: the ring stays full with a slow marching dash and the chip shows
+**elapsed** time instead of a countdown.
+
+## Install
+
+```bash
+./install.sh          # build and install
+./install.sh --dry    # build only
+```
+
+This concatenates `src/` into `dist/plugin.js` and copies it to
+`$HERMES_HOME/desktop-plugins/wait-timer/plugin.js`. The desktop app watches that
+directory and loads new plugins within a few seconds, with hot reload on every later
+save. If it does not appear, run `⌘K` → **Reload desktop plugins**.
+
+The plugin ships enabled by default. Uninstall by deleting the installed folder:
+
+```bash
+rm -rf "${HERMES_HOME:-$HOME/.hermes}/desktop-plugins/wait-timer"
+```
+
+## Using it
+
+Controls live in **Settings → Plugins → Wait Timer**: two enable switches, the preset
+row, the four colour slots, a live preview ring and a test button. The same actions
+are reachable from the command palette, which matters most while a prompt is actually
+blocking the composer:
+
+- `Wait Timer: toggle chat chip`
+- `Wait Timer: toggle send ring`
+- `Wait Timer: preview a 30s wait`
+
+The preview command is the fastest way to see the timer without waiting for a real
+prompt.
+
+Settings persist per profile through the plugin's own storage namespace. Defaults:
+
+```json
+{
+  "enabled": true,
+  "chatChip": true,
+  "sendRing": true,
+  "preset": "four",
+  "slots": ["accent", "green", "yellow", "red"]
+}
+```
+
+## When it counts as waiting
+
+The plugin combines two signals, because not every prompt kind reaches the renderer
+the same way.
+
+| Source | Covers | What it provides |
+|---|---|---|
+| `clarify.request`, `approval.request` gateway events | Clarify questions, command approvals | Exact start, reason text, and `timeout_s` when the backend sets one |
+| `session.active_list` poll, every 3 s | Password, sudo and vault prompts | A generic count-up: the session reports `status: "waiting"`, with no reason and no deadline |
+
+The matched `clarify.settled` and `approval.settled` events clear a timed wait
+immediately. A timed wait that expires without a settle stays at empty until the turn
+moves on, which is deliberate: the prompt is still on screen at that point.
+
+Events are scoped to the focused chat, so a background session's prompt does not paint
+a timer over the chat you are reading.
+
+## Development
+
+```
+src/core.js    pure logic: bands, presets, colour allowlist, SVG, clock formatting
+src/ui.js      presentational components (chip, settings page, send ring)
+src/host.js    state machine: events, poll, contributions, toggles, persistence
+build.mjs      concatenates the three into the single-file bundle
+harness/       stub-loader integration test against a mock plugin context
+scripts/       preview.mjs renders the components to HTML
+CONTRACT.md    the build spec the modules were written against
+```
+
+`src/` files are IIFE modules ending in `export default NAME` so Node can import them
+directly in tests. The build strips that line and concatenates, because the app loads
+one plain ESM file that may import only `@hermes/plugin-sdk`, `react` and
+`react/jsx-runtime`. There is no source map and no compile step at load time, so JSX
+syntax in the bundle would be a parse error.
+
+```bash
+node --test src/*.test.mjs          # 44 tests: logic, components
+node --test harness/integration.test.mjs   # 9 tests: register(), events, toggles
+node scripts/preview.mjs            # writes preview.html
+```
+
+Both suites run on Node's built-in test runner with no dependencies.
+
+### Tunables
+
+| Value | Where | Meaning |
+|---|---|---|
+| `rect.height + 6` | `src/ui.js`, `SendRing` | Ring diameter relative to the button, so 3px of clearance on each side |
+| `TICK_MS = 250` | `src/host.js` | How often the model is recomputed while a wait is active |
+| `POLL_MS = 3000` | `src/host.js` | Fallback poll interval for prompts that publish no event |
+| `PREVIEW_MS = 30000` | `src/host.js` | Length of the simulated wait |
+
+The ticker runs only while a wait exists, and every timer and event listener is
+registered through the plugin context where the host provides one, so unloading the
+plugin leaves nothing running.
+
+## Known limits
+
+- **No in-app visual check during development.** Packaged builds open no DevTools
+  protocol port, so the composer's rendered output cannot be inspected from outside.
+  Verification ran through the real components rendered to HTML, plus geometry checks,
+  which is why `docs/preview.png` exists.
+- **The chip is a composer banner, not part of the prompt card.** Plugins have no seam
+  into the transcript's clarify card, so the nearest documented surface is the strip
+  above the input.
+- **Password, sudo and vault prompts show a count-up, not a countdown.** Those prompts
+  arrive as server requests and publish no gateway event, so they carry no deadline
+  for the plugin to read.
+- **One timer at a time.** Only the focused chat's wait is drawn. A prompt in another
+  chat still shows in the sidebar's own status dot, and the timer follows you when you
+  switch to that chat.

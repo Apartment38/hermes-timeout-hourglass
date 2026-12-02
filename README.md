@@ -170,3 +170,7 @@ plugin leaves nothing running.
 - **One timer at a time.** Only the focused chat's wait is drawn. A prompt in another
   chat still shows in the sidebar's own status dot, and the timer follows you when you
   switch to that chat.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

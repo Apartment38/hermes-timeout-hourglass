@@ -34,7 +34,7 @@ const useFixtures = hasFlag('--fixtures');
 const outPath = resolve(HERE, optValue('--out', useFixtures ? 'harness/.build/plugin.js' : 'desktop/plugin.js'));
 
 const HEADER = [
-  '// wait-timer — generated bundle. Do not edit; edit src/ and run build.mjs.',
+  '// hermes-timeout-hourglass — generated bundle. Do not edit; edit src/ and run build.mjs.',
   "import { atom, useValue, computed, PALETTE_AREA, COMPOSER_AREAS, host } from '@hermes/plugin-sdk';",
   "import { useRef, useEffect } from 'react';",
   "import { jsx } from 'react/jsx-runtime';",
@@ -54,8 +54,8 @@ const __WT_UI_INSTANCE = WT_UI && typeof WT_UI.create === 'function'
   : WT_UI;
 
 const __WT_PLUGIN = {
-  id: 'wait-timer',
-  name: 'Wait Timer',
+  id: 'hermes-timeout-hourglass',
+  name: 'Hermes Timeout Hourglass',
   register(ctx) {
     if (!ctx || typeof ctx.register !== 'function') return null;
     const areaNames = {

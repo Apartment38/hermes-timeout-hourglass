@@ -1,5 +1,5 @@
 /*
- * Wait Timer — UI layer (WT_UI).
+ * Hermes Timeout Hourglass — UI layer (WT_UI).
  *
  * Runs inside the Hermes desktop renderer. This file is NOT compiled: no JSX
  * syntax, no local imports, no `react` import. Everything arrives through
@@ -446,7 +446,7 @@ const WT_UI = (function () {
       }
 
       return jsx('div', {
-        'data-wt-settings': 'wait-timer',
+        'data-wt-settings': 'hermes-timeout-hourglass',
         style: {
           display: 'flex',
           flexDirection: 'column',
@@ -661,7 +661,7 @@ const WT_UI = (function () {
       }));
 
       return jsx('div', {
-        'data-wt-chip': 'wait-timer',
+        'data-wt-chip': 'hermes-timeout-hourglass',
         role: 'status',
         'aria-live': 'polite',
         style: {
@@ -797,7 +797,7 @@ const WT_UI = (function () {
 
       return jsx('span', {
         ref: anchorRef,
-        'data-wt-anchor': 'wait-timer',
+        'data-wt-anchor': 'hermes-timeout-hourglass',
         'aria-hidden': true,
         style: {
           display: 'inline-block',
@@ -854,7 +854,7 @@ const WT_UI = (function () {
 
     function STYLE() {
       return jsx('style', {
-        'data-wt-style': 'wait-timer',
+        'data-wt-style': 'hermes-timeout-hourglass',
         dangerouslySetInnerHTML: { __html: CSS }
       });
     }

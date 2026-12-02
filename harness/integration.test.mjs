@@ -31,8 +31,8 @@ const plugin = (await import(pathToFileURL(bundlePath).href)).default;
 
 test('bundle shape and register defaults', async (t) => {
   t.diagnostic(`bundle: ${bundlePath}${havePeers ? '' : ' (peer src/core.js|src/ui.js absent -> fixtures)'}`);
-  assert.equal(plugin.id, 'wait-timer');
-  assert.equal(plugin.name, 'Wait Timer');
+  assert.equal(plugin.id, 'hermes-timeout-hourglass');
+  assert.equal(plugin.name, 'Hermes Timeout Hourglass');
   assert.equal(typeof plugin.register, 'function');
 
   const { env, inst } = await startEnv();
@@ -48,8 +48,8 @@ test('bundle shape and register defaults', async (t) => {
   assert.equal(areaOf('composer.top').length, 1, 'one chatChip contribution');
   assert.equal(areaOf('composer.actions').length, 1, 'one sendRing contribution');
   assert.equal(env.pages.length, 1, 'one settings page');
-  assert.equal(env.pages[0].id, 'wait-timer');
-  assert.equal(env.pages[0].title, 'Wait Timer');
+  assert.equal(env.pages[0].id, 'hourglass');
+  assert.equal(env.pages[0].title, 'Hermes Timeout Hourglass');
 
   // Contract §host.5: two toggle commands plus the 30s preview command.
   const palette = areaOf('palette');

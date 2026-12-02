@@ -1,4 +1,4 @@
-// WT_HOST — ctx wiring for the Wait Timer desktop plugin.
+// WT_HOST — ctx wiring for the Hermes Timeout Hourglass desktop plugin.
 // Event/poll state machine, contributions, settings page, palette commands.
 // Pure of imports: every dependency arrives through deps so the same file can
 // run under the test harness and inside the concatenated bundle.
@@ -518,20 +518,20 @@ const WT_HOST = (() => {
       const s = readState().settings || cloneSettings(DEFAULT_SETTINGS);
       if (!s.enabled || !s.chatChip) unmount('chip');
       else if (!mounts.has('chip')) {
-        mount('chip', 'wait-timer.chip', {
+        mount('chip', 'chip', {
           area: AREA_TOP,
           order: 25,
-          title: 'Wait Timer',
+          title: 'Hermes Timeout Hourglass',
           data: { placement: 'chatChip' },
           render: live(chipView),
         });
       }
       if (!s.enabled || !s.sendRing) unmount('ring');
       else if (!mounts.has('ring')) {
-        mount('ring', 'wait-timer.ring', {
+        mount('ring', 'ring', {
           area: AREA_ACTIONS,
           order: 25,
-          title: 'Wait Timer ring',
+          title: 'Hermes Timeout Hourglass ring',
           data: { placement: 'sendRing' },
           render: live(ringView),
         });
@@ -588,8 +588,8 @@ const WT_HOST = (() => {
       if (!isFn(ctx.registerSettingsPage)) return;
       try {
         const res = ctx.registerSettingsPage({
-          id: 'wait-timer',
-          title: 'Wait Timer',
+          id: 'hourglass',
+          title: 'Hermes Timeout Hourglass',
           icon: 'timer',
           render: live(settingsView),
         });
@@ -600,19 +600,19 @@ const WT_HOST = (() => {
     }
 
     function registerCommands() {
-      mount('cmd-chip', 'wait-timer.toggle-chat-chip', paletteCommand(
-        'wait-timer.toggle-chat-chip',
-        'Wait Timer: toggle chat chip',
+      mount('cmd-chip', 'toggle-chat-chip', paletteCommand(
+        'toggle-chat-chip',
+        'Hermes Timeout Hourglass: toggle chat chip',
         () => toggleFlag('chatChip')
       ));
-      mount('cmd-ring', 'wait-timer.toggle-send-ring', paletteCommand(
-        'wait-timer.toggle-send-ring',
-        'Wait Timer: toggle send ring',
+      mount('cmd-ring', 'toggle-send-ring', paletteCommand(
+        'toggle-send-ring',
+        'Hermes Timeout Hourglass: toggle send ring',
         () => toggleFlag('sendRing')
       ));
-      mount('cmd-preview', 'wait-timer.preview', paletteCommand(
-        'wait-timer.preview',
-        'Wait Timer: preview a 30s wait',
+      mount('cmd-preview', 'preview', paletteCommand(
+        'preview',
+        'Hermes Timeout Hourglass: preview a 30s wait',
         () => previewWait(30)
       ));
     }

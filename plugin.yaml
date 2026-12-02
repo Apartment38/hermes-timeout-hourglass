@@ -1,5 +1,5 @@
 # Catalog package manifest. The UI lives in desktop/plugin.js (Desktop SDK).
-name: wait-timer
+name: hermes-timeout-hourglass
 
 version: 1.0.0
 

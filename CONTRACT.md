@@ -1,4 +1,4 @@
-# Wait Timer — desktop plugin build contract
+# Wait Timer: desktop plugin build contract
 
 A Hermes **desktop plugin** (`$HERMES_HOME/desktop-plugins/wait-timer/plugin.js`) that shows an
 animated countdown while the agent is blocked on a human.
@@ -15,7 +15,7 @@ Constraints that shape everything:
   Each `src/*.js` file is an IIFE assigned to a const and ends with `export default NAME;`
   so Node can import it directly for tests. The build strips that trailing export line.
 
-## Semantics (already decided — do not redesign)
+## Semantics (already decided; do not redesign)
 
 - **A wait** = the focused session is blocked on a human (clarify question, approval, password).
 - **Sources**
@@ -67,7 +67,7 @@ Constraints that shape everything:
 
 Nobody edits another agent's files. Tests are `node --test`, no network, no npm installs.
 
-## `src/core.js` — `WT_CORE` (pure, no DOM, no React)
+## `src/core.js`: `WT_CORE` (pure, no DOM, no React)
 
 ```js
 WT_CORE.PRESETS // { solid: {label:'Solid', slots:[...]}, two, three, four }
@@ -107,7 +107,7 @@ by clamping to sane bounds. Never interpolate a raw settings string into markup.
 - time: remaining `formatClock` when `endsAt`, else `'waiting ' + formatClock(elapsed)`.
 - tone: `'danger'` when fraction <= 0.25, `'warn'` <= 0.5, else `'ok'`.
 
-## `src/ui.js` — `WT_UI = WT_UI.create(deps)`
+## `src/ui.js`: `WT_UI = WT_UI.create(deps)`
 
 `WT_UI.create({ jsx, atom, useValue, ChevronIcon? /* optional */ })` returns:
 
@@ -133,7 +133,7 @@ by clamping to sane bounds. Never interpolate a raw settings string into markup.
 - All three must be safe to call as plain functions in tests. No hook beyond `useState`/`useRef`/
   `useEffect` is allowed; that trio comes from the injected deps and is stubbed in tests.
 
-## `src/host.js` — `WT_HOST.create(ctx, deps)`
+## `src/host.js`: `WT_HOST.create(ctx, deps)`
 
 `deps = { host, jsx, atom, useValue, CORE, UI }`. Returns `{ start, stop }`.
 

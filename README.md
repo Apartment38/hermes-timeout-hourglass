@@ -98,6 +98,9 @@ Worth knowing before installing, in the terms the catalog asks plugins to disclo
   talking to; nothing leaves the machine and no third-party service is contacted.
 - **Listens to two gateway events** (`clarify.request`, `approval.request`) and their
   settled counterparts, to get the deadline and the prompt text.
+- **Measures the composer's send button** to position the ring around it: one bounding-box
+  read, taken while a wait is active. It does not modify, click, restyle or hide any part
+  of the app.
 - **Stores its own settings** in the app's per-plugin storage (two booleans, a preset
   and four colour slots). No credentials, no other plugin's data, no files.
 - **No shell commands, no network fetches, no telemetry, no background processes.**

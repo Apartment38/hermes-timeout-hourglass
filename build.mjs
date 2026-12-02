@@ -5,7 +5,8 @@
 // fixed header below is the only place import statements are allowed to appear.
 //
 // Usage:
-//   node build.mjs                 -> dist/plugin.js   (fails if any src file is missing)
+//   node build.mjs                 -> desktop/plugin.js (fails if any src file is missing)
+//                                     The catalog layout requires desktop/plugin.js beside plugin.yaml.
 //   node build.mjs --fixtures      -> harness/.build/plugin.js, filling missing
 //                                     src/core.js|ui.js from harness/fixtures-src/
 //   node build.mjs --out <path>    -> explicit output path
@@ -30,7 +31,7 @@ const optValue = (name, fallback) => {
 };
 
 const useFixtures = hasFlag('--fixtures');
-const outPath = resolve(HERE, optValue('--out', useFixtures ? 'harness/.build/plugin.js' : 'dist/plugin.js'));
+const outPath = resolve(HERE, optValue('--out', useFixtures ? 'harness/.build/plugin.js' : 'desktop/plugin.js'));
 
 const HEADER = [
   '// wait-timer — generated bundle. Do not edit; edit src/ and run build.mjs.',
@@ -73,11 +74,8 @@ const __WT_PLUGIN = {
     });
     instance.start();
     if (typeof ctx.onDispose === 'function') ctx.onDispose(() => instance.stop());
-    try {
-      ctx.waitTimer = instance;
-    } catch (err) {
-      /* non-writable ctx is fine */
-    }
+    // Returned for tests and for a host that wants the handle; nothing is written
+    // onto ctx, which belongs to the app.
     return instance;
   },
 };

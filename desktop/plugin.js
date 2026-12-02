@@ -1492,27 +1492,35 @@ const WT_HOST = (() => {
                 ? String(payload.title)
                 : '';
         const id = promptId != null ? String(promptId) : '__evt_' + ++seq;
+        // The gateway replays control events on reconnect, so the same prompt_id can
+        // arrive more than once. Keep the original clock: adopting the replay time
+        // would restart a countdown the user is already watching.
+        const seen = waits.get(id);
+        const origin = seen && seen.startedAt != null ? seen.startedAt : startedAt;
         waits.set(id, {
           promptId: id,
           kind: kind,
           source: 'event',
-          startedAt: startedAt,
-          endsAt: hasDeadline ? startedAt + Math.round(timeout * 1000) : null,
+          startedAt: origin,
+          endsAt: hasDeadline ? origin + Math.round(timeout * 1000) : null,
           reason: reason,
-          sessionId: sessionId,
+          sessionId: sessionId != null ? sessionId : (seen ? seen.sessionId : null),
           choices: Array.isArray(payload.choices) ? payload.choices.slice() : null,
         });
         if (generic && (!sessionId || generic.sessionId === sessionId)) generic = null;
       } else if (type === 'clarify.settled' || type === 'approval.settled') {
-        let cleared = false;
-        if (promptId != null) cleared = waits.delete(String(promptId));
-        if (!cleared && sessionId) {
+        if (promptId != null) {
+          // Settled names its prompt; clearing by session too would cancel a
+          // different prompt that is still open in the same chat.
+          waits.delete(String(promptId));
+        } else if (sessionId) {
           Array.from(waits.keys()).forEach((key) => {
             const w = waits.get(key);
             if (w && w.sessionId === sessionId) waits.delete(key);
           });
+        } else {
+          waits.clear();
         }
-        if (!cleared && promptId == null && !sessionId) waits.clear();
       }
       publish();
       return readState();
@@ -1874,11 +1882,8 @@ const __WT_PLUGIN = {
     });
     instance.start();
     if (typeof ctx.onDispose === 'function') ctx.onDispose(() => instance.stop());
-    try {
-      ctx.waitTimer = instance;
-    } catch (err) {
-      /* non-writable ctx is fine */
-    }
+    // Returned for tests and for a host that wants the handle; nothing is written
+    // onto ctx, which belongs to the app.
     return instance;
   },
 };

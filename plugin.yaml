@@ -1,0 +1,18 @@
+# Catalog package manifest. The UI lives in desktop/plugin.js (Desktop SDK).
+name: wait-timer
+
+version: 1.0.0
+
+manifest_version: 2
+
+api_version: 1
+
+description: Animated countdown while the agent is waiting on you
+
+author: Erick Joel McGhee
+
+license: MIT
+
+requires_hermes: ">=0.23"
+
+tags: [desktop, ui, timer, notification]

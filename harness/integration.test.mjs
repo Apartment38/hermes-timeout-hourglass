@@ -20,7 +20,7 @@ const ROOT = dirname(HERE);
 const REAL_CORE = join(ROOT, 'src', 'core.js');
 const REAL_UI = join(ROOT, 'src', 'ui.js');
 const havePeers = existsSync(REAL_CORE) && existsSync(REAL_UI);
-const bundlePath = havePeers ? join(ROOT, 'dist', 'plugin.js') : join(HERE, '.build', 'plugin.js');
+const bundlePath = havePeers ? join(ROOT, 'desktop', 'plugin.js') : join(HERE, '.build', 'plugin.js');
 
 const buildArgs = havePeers ? ['build.mjs'] : ['build.mjs', '--fixtures'];
 execFileSync(process.execPath, buildArgs, { cwd: ROOT, stdio: 'pipe' });
@@ -39,7 +39,8 @@ test('bundle shape and register defaults', async (t) => {
   assert.equal(typeof inst.start, 'function');
   assert.equal(typeof inst.stop, 'function');
   assert.equal(typeof inst.__test, 'object', 'host must expose __test for the harness');
-  assert.equal(env.ctx.waitTimer, inst, 'register() should leave the instance on ctx');
+  assert.equal(typeof inst.start, 'function', 'register() returns the live instance');
+  assert.equal(env.ctx.waitTimer, undefined, 'register() must not write onto the host ctx');
 
   const regs = [...env.registrations.values()];
   const areaOf = (area) => regs.filter((r) => r.area === area);
@@ -250,6 +251,35 @@ test('registered render functions produce component elements', async () => {
   env.dispose();
 });
 
+test('a replayed clarify.request does not restart the countdown', async () => {
+  const { env, inst, clock } = await startEnv();
+  env.emit('clarify.request', { session_id: 'sess-1', payload: { prompt_id: 'p-replay', question: 'Q', timeout_s: 600 } });
+  const first = inst.__test.wait();
+  assert.equal(first.endsAt - first.startedAt, 600000);
+
+  await clock.advance(120000);
+  // A reconnect replays the same control event.
+  env.emit('clarify.request', { session_id: 'sess-1', payload: { prompt_id: 'p-replay', question: 'Q', timeout_s: 600 } });
+  const again = inst.__test.wait();
+
+  assert.equal(again.startedAt, first.startedAt, 'origin survives the replay');
+  assert.equal(again.endsAt, first.endsAt, 'deadline survives the replay');
+  assert.ok(inst.__test.model().fraction < 0.85, 'fraction reflects elapsed time, not a reset');
+  env.dispose();
+});
+
+test('settled for an unknown prompt_id leaves another open prompt running', async () => {
+  const { env, inst } = await startEnv();
+  env.emit('clarify.request', { session_id: 'sess-1', payload: { prompt_id: 'p-live', question: 'Q', timeout_s: 60 } });
+  assert.ok(inst.__test.wait(), 'the prompt is tracked');
+
+  env.emit('clarify.settled', { session_id: 'sess-1', payload: { prompt_id: 'p-other' } });
+  const still = inst.__test.wait();
+  assert.ok(still, 'an unrelated settle must not cancel this prompt');
+  assert.equal(still.promptId, 'p-live');
+  env.dispose();
+});
+
 // ---- harness plumbing -------------------------------------------------------
 
 // The plugin reads Date.now() and setInterval() by design; point both at the
@@ -440,7 +470,8 @@ async function startEnv() {
   activeClock = clock;
   clock.install();
   const env = makeEnv(clock);
-  env.ctx.host = env.host;
+  // No ctx.host: the real PluginContext has no such field, and the bundle reads the
+  // SDK host through the stub module instead.
   const inst = plugin.register(env.ctx);
   return { env, inst, clock };
 }

@@ -16,10 +16,10 @@ cd "$BUILD"
 node build.mjs
 
 if [[ "${1:-}" == "--dry" ]]; then
-  echo "dry run: built $(stat -c%s dist/plugin.js) bytes, not installed"
+  echo "dry run: built $(stat -c%s desktop/plugin.js) bytes, not installed"
   exit 0
 fi
 
 mkdir -p "$DEST"
-install -m 0644 dist/plugin.js "$DEST/plugin.js"
+install -m 0644 desktop/plugin.js "$DEST/plugin.js"
 echo "installed: $DEST/plugin.js ($(stat -c%s "$DEST/plugin.js") bytes)"

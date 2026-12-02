@@ -10,7 +10,8 @@ Constraints that shape everything:
   elements by calling `jsx(...)`.
 - Never hardcode colors or backgrounds: resolve theme vars (`--ui-accent`, `--ui-green`,
   `--ui-yellow`, `--ui-red`, `--ui-text-secondary`, `--ui-stroke-secondary`, ...).
-- Write source in `src/` for testability, then a build step concatenates into `dist/plugin.js`.
+- Write source in `src/` for testability, then a build step concatenates into
+  `desktop/plugin.js` (the catalog layout expects it beside `plugin.yaml`).
   Each `src/*.js` file is an IIFE assigned to a const and ends with `export default NAME;`
   so Node can import it directly for tests. The build strips that trailing export line.
 

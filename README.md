@@ -57,21 +57,52 @@ does not invent one: the ring stays full with a slow marching dash and the chip 
 
 ## Install
 
+### From the catalog or a repository
+
 ```bash
-./install.sh          # build and install
+hermes plugins install <owner>/hermes-hourglass
+hermes plugins enable wait-timer
+```
+
+This installs the package under `$HERMES_HOME/plugins/wait-timer/` (`plugin.yaml` plus
+`desktop/plugin.js`). The Desktop half of a package arrives **disabled**: after
+enabling it here, flip it on in **Capabilities ▸ Plugins**, then run `⌘K` →
+**Reload desktop plugins** if the composer does not update on its own.
+
+### From a checkout
+
+```bash
+./install.sh          # build and install as a standalone desktop plugin
 ./install.sh --dry    # build only
 ```
 
-This concatenates `src/` into `dist/plugin.js` and copies it to
+This concatenates `src/` into `desktop/plugin.js` and copies it to
 `$HERMES_HOME/desktop-plugins/wait-timer/plugin.js`. The desktop app watches that
 directory and loads new plugins within a few seconds, with hot reload on every later
-save. If it does not appear, run `⌘K` → **Reload desktop plugins**.
+save. Installed this way it is enabled immediately. If it does not appear, run `⌘K` →
+**Reload desktop plugins**.
 
-The plugin ships enabled by default. Uninstall by deleting the installed folder:
+### Uninstall
 
-```bash
-rm -rf "${HERMES_HOME:-$HOME/.hermes}/desktop-plugins/wait-timer"
-```
+Remove the plugin's folder (`~/.hermes/desktop-plugins/wait-timer/` for the standalone
+install, or `hermes plugins remove wait-timer` for the packaged one). Turning it off in
+**Settings → Plugins** first means the app is not reading the folder while you delete it.
+
+## What it touches
+
+Worth knowing before installing, in the terms the catalog asks plugins to disclose:
+
+- **Reads session status through the app's own gateway connection.** Every 3 seconds
+  while a chat is focused, it calls `session.active_list` to learn whether that chat's
+  turn is waiting on you. This is a local call to the Hermes backend the app is already
+  talking to; nothing leaves the machine and no third-party service is contacted.
+- **Listens to two gateway events** (`clarify.request`, `approval.request`) and their
+  settled counterparts, to get the deadline and the prompt text.
+- **Stores its own settings** in the app's per-plugin storage (two booleans, a preset
+  and four colour slots). No credentials, no other plugin's data, no files.
+- **No shell commands, no network fetches, no telemetry, no background processes.**
+  Every timer and listener is registered through the plugin context and released when
+  the plugin unloads or you disable it.
 
 ## Using it
 
@@ -119,6 +150,9 @@ a timer over the chat you are reading.
 ## Development
 
 ```
+plugin.yaml    manifest: name, version, requires_hermes, license (catalog entry point)
+desktop/
+  plugin.js    the built bundle the Desktop renderer loads
 src/core.js    pure logic: bands, presets, colour allowlist, SVG, clock formatting
 src/ui.js      presentational components (chip, settings page, send ring)
 src/host.js    state machine: events, poll, contributions, toggles, persistence

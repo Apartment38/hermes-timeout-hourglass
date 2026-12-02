@@ -1,0 +1,1886 @@
+// wait-timer — generated bundle. Do not edit; edit src/ and run build.mjs.
+import { atom, useValue, computed, PALETTE_AREA, COMPOSER_AREAS, host } from '@hermes/plugin-sdk';
+import { useRef, useEffect } from 'react';
+import { jsx } from 'react/jsx-runtime';
+
+// ---- src/core.js ----
+/**
+ * WT_CORE — pure timing / preset / color logic + SVG string builder for the Wait Timer plugin.
+ *
+ * No DOM, no React, no imports, no clock reads: every time-dependent helper takes `nowMs`.
+ * The build step strips the trailing `export default` line and concatenates this IIFE into
+ * the single-file runtime, so nothing here may reference anything outside this closure.
+ *
+ * Colour values are user-editable and end up inside SVG mounted with dangerouslySetInnerHTML.
+ * `resolveColor` is the only door into markup: token names in TOKENS or /^#[0-9a-f]{6}$/i,
+ * everything else falls back to the accent token.
+ */
+const WT_CORE = (() => {
+  'use strict';
+
+  /** The four theme tokens a slot may name. */
+  const TOKENS = ['accent', 'green', 'yellow', 'red'];
+
+  const TOKEN_VAR = {
+    accent: 'var(--ui-accent)',
+    green: 'var(--ui-green)',
+    yellow: 'var(--ui-yellow)',
+    red: 'var(--ui-red)'
+  };
+
+  const FALLBACK_COLOR = TOKEN_VAR.accent;
+  const DEFAULT_TRACK = 'var(--ui-stroke-secondary)';
+
+  /** Presets write all four slots; slots stay individually editable afterwards. */
+  const PRESETS = {
+    solid: { label: 'Solid', slots: ['accent', 'accent', 'accent', 'accent'] },
+    two: { label: 'Two', slots: ['accent', 'accent', 'accent', 'red'] },
+    three: { label: 'Three', slots: ['green', 'yellow', 'yellow', 'red'] },
+    four: { label: 'Four', slots: ['accent', 'green', 'yellow', 'red'] }
+  };
+
+  const DEFAULT_PRESET = 'four';
+
+  const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+  /* ------------------------------------------------------------------ numbers */
+
+  function isFiniteNumber(n) {
+    return typeof n === 'number' && Number.isFinite(n);
+  }
+
+  function clamp(n, lo, hi) {
+    return n < lo ? lo : n > hi ? hi : n;
+  }
+
+  function clamp01(n) {
+    return clamp(n, 0, 1);
+  }
+
+  /** Round to 3 decimals and never emit "-0" or exponent notation. */
+  function num(n) {
+    const r = Math.round(n * 1000) / 1000;
+    return String(r === 0 ? 0 : r);
+  }
+
+  /** Finite number clamped into [lo, hi]; anything else becomes `fallback`. */
+  function clampNum(value, lo, hi, fallback) {
+    if (!isFiniteNumber(value)) return fallback;
+    return clamp(value, lo, hi);
+  }
+
+  /* ------------------------------------------------------------------- colour */
+
+  /**
+   * Accepts ONLY a token name in TOKENS or a #rrggbb literal.
+   * Anything else (markup, quotes, css expressions, short hex, undefined) -> accent.
+   */
+  function resolveColor(value) {
+    if (typeof value !== 'string') return FALLBACK_COLOR;
+    const v = value.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(TOKEN_VAR, v)) return TOKEN_VAR[v];
+    if (HEX_RE.test(v)) return v;
+    return FALLBACK_COLOR;
+  }
+
+  /** Track defaults to the neutral stroke var; an explicit value still goes through the guard. */
+  function resolveTrackColor(value) {
+    if (value === undefined || value === null || value === '') return DEFAULT_TRACK;
+    return resolveColor(value);
+  }
+
+  /* -------------------------------------------------------------------- bands */
+
+  /**
+   * Quarter bands of the remaining budget, high to low:
+   *   0: (0.75, 1.00]   1: (0.50, 0.75]   2: (0.25, 0.50]   3: [0.00, 0.25]
+   * Boundaries belong to the *lower* slot: 0.75 -> 1, 0.25 -> 3, 1.0 -> 0.
+   */
+  function bandIndex(fraction) {
+    const f = isFiniteNumber(fraction) ? clamp01(fraction) : 0;
+    if (f > 0.75) return 0;
+    if (f > 0.5) return 1;
+    if (f > 0.25) return 2;
+    return 3;
+  }
+
+  /** Slot value string for the band that owns `fraction`. */
+  function slotColor(slots, fraction) {
+    const idx = bandIndex(fraction);
+    const value = Array.isArray(slots) ? slots[idx] : undefined;
+    return typeof value === 'string' && value ? value : 'accent';
+  }
+
+  /* -------------------------------------------------------------------- timing */
+
+  /** Remaining share of the budget, clamped to 0..1; null when there is no deadline. */
+  function remainingFraction(startedAt, endsAt, nowMs) {
+    if (!isFiniteNumber(endsAt)) return null;
+    if (!isFiniteNumber(nowMs) || !isFiniteNumber(startedAt)) return null;
+    const duration = endsAt - startedAt;
+    if (duration <= 0) return nowMs >= endsAt ? 0 : 1;
+    return clamp01((endsAt - nowMs) / duration);
+  }
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  /** 8:42 / 1:02:03; negatives, null and non-numbers clamp to 0:00. */
+  function formatClock(ms) {
+    if (!isFiniteNumber(ms) || ms <= 0) return '0:00';
+    const total = Math.floor(ms / 1000);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total / 60) % 60;
+    const seconds = total % 60;
+    if (hours > 0) return hours + ':' + pad2(minutes) + ':' + pad2(seconds);
+    return minutes + ':' + pad2(seconds);
+  }
+
+  /* ---------------------------------------------------------------------- svg */
+
+  const INDETERMINATE_DASH_SHARE = 0.3;
+  const INDETERMINATE_SECONDS = '1.5s';
+
+  /**
+   * ringSvg({ size, stroke, gapDeg, fraction|null, color, trackColor, animate })
+   *
+   * Arc starts at 12 o'clock (`rotate(-90 cx cy)`) and sweeps clockwise for
+   * fraction * 360 - gapDeg degrees, so the END retreats counterclockwise as time
+   * drains while the start stays pinned. A faint track circle sits behind it.
+   * fraction null -> indeterminate: ~30% dash marching via a <style> keyframe,
+   * emitted only when animate !== false.
+   *
+   * Every geometry input is clamped; every colour goes through the guard. Nothing
+   * caller-supplied is ever interpolated raw.
+   */
+  function ringSvg(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const size = clampNum(o.size, 8, 512, 18);
+    const strokeFallback = Math.max(1, Math.round(size * 0.14 * 1000) / 1000);
+    const stroke = clampNum(o.stroke, 0.5, Math.max(0.5, size / 2), strokeFallback);
+    const gapDeg = clampNum(o.gapDeg, 0, 180, 0);
+    const animate = o.animate !== false;
+
+    const r = Math.max(0.5, Math.round(((size - stroke) / 2) * 1000) / 1000);
+    const c = size / 2;
+    const circ = 2 * Math.PI * r;
+
+    const color = resolveColor(o.color);
+    const track = resolveTrackColor(o.trackColor);
+
+    let fraction = null;
+    if (o.fraction !== null && o.fraction !== undefined) {
+      if (isFiniteNumber(o.fraction)) fraction = clamp01(o.fraction);
+    }
+
+    const cx = num(c);
+    const rr = num(r);
+    const sw = num(stroke);
+
+    const out = [];
+    out.push(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + num(size) + ' ' + num(size) +
+        '" width="' + num(size) + '" height="' + num(size) + '" aria-hidden="true" focusable="false">'
+    );
+
+    // Track: the depleted remainder, faint, always behind the arc.
+    out.push(
+      '<circle cx="' + cx + '" cy="' + cx + '" r="' + rr + '" fill="none" stroke="' + track +
+        '" stroke-width="' + sw + '" stroke-linecap="round" opacity="0.35"/>'
+    );
+
+    if (fraction === null) {
+      const dash = circ * INDETERMINATE_DASH_SHARE;
+      if (animate) {
+        out.push(
+          '<style>@keyframes wt-ring-march{from{stroke-dashoffset:0}to{stroke-dashoffset:' +
+            num(-circ) + '}}.wt-ring-march{animation:wt-ring-march ' + INDETERMINATE_SECONDS +
+            ' linear infinite}</style>'
+        );
+      }
+      out.push(
+        '<circle class="wt-ring-march" cx="' + cx + '" cy="' + cx + '" r="' + rr +
+          '" fill="none" stroke="' + color + '" stroke-width="' + sw +
+          '" stroke-linecap="round" transform="rotate(-90 ' + cx + ' ' + cx + ')"' +
+          ' stroke-dasharray="' + num(dash) + ' ' + num(circ - dash) + '" stroke-dashoffset="0"/>'
+      );
+    } else {
+      const sweep = clamp(fraction * 360 - gapDeg, 0, 360);
+      const arc = (circ * sweep) / 360;
+      if (arc > 0.01) {
+        // Dash begins at the circle's path start; rotate(-90) puts that at 12 o'clock,
+        // and circle paths run clockwise, so the arc grows clockwise from the top.
+        out.push(
+          '<circle cx="' + cx + '" cy="' + cx + '" r="' + rr + '" fill="none" stroke="' + color +
+            '" stroke-width="' + sw + '" stroke-linecap="round" transform="rotate(-90 ' + cx + ' ' + cx +
+            ')" stroke-dasharray="' + num(arc) + ' ' + num(Math.max(0, circ - arc)) +
+            '" stroke-dashoffset="0"/>'
+        );
+      }
+    }
+
+    out.push('</svg>');
+    return out.join('');
+  }
+
+  /* ----------------------------------------------------------------- chip text */
+
+  // Titles in kind order: clarify, approval, generic.
+  const TITLES = {
+    clarify: 'Waiting on you',
+    approval: 'Approval needed',
+    generic: 'Clarify question'
+  };
+
+  /** { title, detail, time, fraction|null, tone } — all display decisions for the chip. */
+  function chipText(wait, nowMs) {
+    const w = wait && typeof wait === 'object' ? wait : {};
+    const kind = typeof w.kind === 'string' ? w.kind : '';
+    const startedAt = isFiniteNumber(w.startedAt) ? w.startedAt : null;
+    const endsAt = isFiniteNumber(w.endsAt) ? w.endsAt : null;
+    const now = isFiniteNumber(nowMs) ? nowMs : startedAt === null ? 0 : startedAt;
+
+    const fraction = endsAt !== null
+      ? remainingFraction(startedAt === null ? endsAt : startedAt, endsAt, now)
+      : null;
+
+    let time;
+    if (endsAt !== null) {
+      time = formatClock(Math.max(0, endsAt - now));
+    } else {
+      time = 'waiting ' + formatClock(startedAt === null ? 0 : Math.max(0, now - startedAt));
+    }
+
+    let tone = 'ok';
+    if (fraction !== null) {
+      if (fraction <= 0.25) tone = 'danger';
+      else if (fraction <= 0.5) tone = 'warn';
+    }
+
+    return {
+      title: TITLES[kind] || TITLES.clarify,
+      detail: typeof w.reason === 'string' ? w.reason : '',
+      time: time,
+      fraction: fraction,
+      tone: tone
+    };
+  }
+
+  return {
+    TOKENS,
+    PRESETS,
+    DEFAULT_PRESET,
+    bandIndex,
+    slotColor,
+    remainingFraction,
+    formatClock,
+    ringSvg,
+    chipText,
+    resolveColor
+  };
+})();
+
+// ---- src/ui.js ----
+/*
+ * Wait Timer — UI layer (WT_UI).
+ *
+ * Runs inside the Hermes desktop renderer. This file is NOT compiled: no JSX
+ * syntax, no local imports, no `react` import. Everything arrives through
+ * `deps` (`jsx`, `useRef`/`useEffect`/`useState`/`useMemo`, `CORE`).
+ * SettingsPage and ChatChip are pure functions; only SendRing touches hooks.
+ *
+ * Build contract: colours come only from theme CSS vars (or a user hex that has
+ * already been through CORE.resolveColor). No literal rgb()/hex styling, and we
+ * never set a page background.
+ *
+ * Every component is callable as a plain function (tests stub the hooks).
+ */
+const WT_UI = (function () {
+  'use strict';
+
+  /** Band labels, index === slot index === CORE.bandIndex(fraction). */
+  var BAND_LABELS = ['100-75%', '75-50%', '50-25%', '25-0%'];
+
+  /** Fallback swatch for `<input type="color">` when a slot holds a token. This is a
+   *  control VALUE (the native picker requires a #rrggbb), never a style. */
+  var PLACEHOLDER_HEX = '#808080';
+
+  var HEX_RE = /^#[0-9a-f]{6}$/i;
+  var PRESET_ORDER = ['solid', 'two', 'three', 'four'];
+  var MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  var DEFAULT_TOKENS = ['accent', 'green', 'yellow', 'red'];
+
+  function str(v) {
+    return v === null || v === undefined ? '' : String(v);
+  }
+
+  function isNum(v) {
+    return typeof v === 'number' && isFinite(v);
+  }
+
+  function clamp01(v) {
+    if (!isNum(v)) return 0;
+    if (v < 0) return 0;
+    if (v > 1) return 1;
+    return v;
+  }
+
+  function vanillaJsx(type, props) {
+    return { type: type, props: props || {} };
+  }
+
+  function create(deps) {
+    var d = deps || {};
+
+    var jsx = typeof d.jsx === 'function' ? d.jsx : vanillaJsx;
+    var useRef = typeof d.useRef === 'function' ? d.useRef : function (v) { return { current: v === undefined ? null : v }; };
+    var useEffect = typeof d.useEffect === 'function' ? d.useEffect : function () {};
+    var CORE = d.CORE || {};
+
+    /* ---------------------------------------------------------------- core shims */
+
+    function tokens() {
+      var t = CORE.TOKENS;
+      return Array.isArray(t) && t.length ? t : DEFAULT_TOKENS;
+    }
+
+    function presets() {
+      var p = CORE.PRESETS;
+      return p && typeof p === 'object' ? p : {};
+    }
+
+    function presetNames() {
+      var p = presets();
+      var known = PRESET_ORDER.filter(function (n) { return !!p[n]; });
+      var extra = Object.keys(p).filter(function (n) { return PRESET_ORDER.indexOf(n) === -1; });
+      var all = known.concat(extra);
+      return all.length ? all : PRESET_ORDER.slice();
+    }
+
+    /**
+     * Resolve a slot value to a safe CSS colour. CORE.resolveColor is the single
+     * authority (it only allows tokens + /^#[0-9a-f]{6}$/); the local fallback
+     * mirrors it so the UI degrades safely if CORE is partial.
+     */
+    function resolve(value) {
+      if (typeof CORE.resolveColor === 'function') {
+        try {
+          var out = CORE.resolveColor(value);
+          if (typeof out === 'string' && out) return out;
+        } catch (e) { /* fall through */ }
+      }
+      var v = str(value);
+      if (tokens().indexOf(v) !== -1) return 'var(--ui-' + v + ')';
+      if (HEX_RE.test(v)) return v;
+      return 'var(--ui-accent)';
+    }
+
+    /** Four slot values for a settings bag (falls back to the preset, then to tokens). */
+    function slotsOf(source) {
+      var s = source || {};
+      var raw = Array.isArray(s.slots) ? s.slots : null;
+      if (!raw) {
+        var p = presets()[s.preset] || presets()[CORE.DEFAULT_PRESET] || presets().four;
+        raw = p && Array.isArray(p.slots) ? p.slots : tokens();
+      }
+      var fallback = tokens();
+      return [0, 1, 2, 3].map(function (i) {
+        var v = str(raw[i]);
+        return v || str(fallback[i % fallback.length]) || 'accent';
+      });
+    }
+
+    function bandOf(fraction) {
+      var f = clamp01(fraction);
+      if (typeof CORE.bandIndex === 'function') {
+        try {
+          var i = CORE.bandIndex(f);
+          if (isNum(i)) return Math.min(3, Math.max(0, Math.round(i)));
+        } catch (e) { /* fall through */ }
+      }
+      return Math.min(3, Math.floor((1 - f) * 4));
+    }
+
+    /**
+     * RAW slot value (token name or #rrggbb) for the band covering `fraction`.
+     * This — not a resolved `var(--ui-*)` — is what goes into ringSvg, because
+     * ringSvg applies resolveColor itself and only accepts tokens/hex. Passing an
+     * already-resolved var() would be rejected and fall back to accent.
+     */
+    function rawColorFor(slots, fraction) {
+      var f = fraction === null || fraction === undefined ? 1 : clamp01(fraction);
+      var raw = null;
+      if (typeof CORE.slotColor === 'function') {
+        try { raw = CORE.slotColor(slots, f); } catch (e) { raw = null; }
+      }
+      if (raw === null || raw === undefined) raw = slots[bandOf(f)];
+      raw = str(raw);
+      return raw || 'accent';
+    }
+
+    /** Resolved CSS colour (var(--ui-*)) for the band covering `fraction`. */
+    function colorCssFor(slots, fraction) {
+      return resolve(rawColorFor(slots, fraction));
+    }
+
+    /**
+     * Raw colour to hand to ringSvg for a live model. The host already resolves
+     * the band slot into `model.color` (a token name or hex); fall back to
+     * computing it from settings only when the host did not supply one.
+     */
+    function modelColor(model, fraction) {
+      var raw = str(model && model.color);
+      if (raw) return raw;
+      var src = model && model.settings ? model.settings : model;
+      return rawColorFor(slotsOf(src), fraction);
+    }
+
+    /**
+     * Defence in depth for markup that goes through dangerouslySetInnerHTML:
+     * CORE.ringSvg already validates colour/geometry, and we refuse anything that
+     * looks like script or an inline event handler.
+     */
+    function safeSvg(markup) {
+      if (typeof markup !== 'string' || !markup) return '';
+      if (/<\s*script/i.test(markup)) return '';
+      if (/\son[a-z]+\s*=/i.test(markup)) return '';
+      if (/javascript:/i.test(markup)) return '';
+      return markup;
+    }
+
+    function ringMarkup(size, stroke, fraction, color, animate) {
+      if (typeof CORE.ringSvg !== 'function') return '';
+      try {
+        var out = CORE.ringSvg({
+          size: size,
+          stroke: stroke,
+          fraction: fraction === null || fraction === undefined ? null : clamp01(fraction),
+          color: color,
+          animate: animate !== false
+        });
+        return safeSvg(out);
+      } catch (e) {
+        return '';
+      }
+    }
+
+    /* --------------------------------------------------------------- style atoms */
+
+    function switchTrack(on) {
+      return {
+        position: 'relative',
+        width: '34px',
+        height: '20px',
+        flex: '0 0 auto',
+        padding: 0,
+        borderRadius: '999px',
+        border: '1px solid var(--ui-stroke-secondary)',
+        background: on ? 'var(--ui-accent)' : 'var(--ui-bg-elevated)',
+        cursor: 'pointer',
+        transition: 'background 120ms linear'
+      };
+    }
+
+    function switchKnob(on) {
+      return {
+        position: 'absolute',
+        top: '2px',
+        left: on ? '16px' : '2px',
+        width: '14px',
+        height: '14px',
+        borderRadius: '999px',
+        background: on ? 'var(--ui-bg-elevated)' : 'var(--ui-text-tertiary)',
+        transition: 'left 120ms ease'
+      };
+    }
+
+    function buttonStyle(active) {
+      return {
+        appearance: 'none',
+        font: 'inherit',
+        fontSize: '12px',
+        padding: '5px 10px',
+        borderRadius: '7px',
+        border: '1px solid ' + (active ? 'var(--ui-accent)' : 'var(--ui-stroke-secondary)'),
+        background: active ? 'var(--ui-bg-elevated)' : 'transparent',
+        color: active ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)',
+        cursor: 'pointer',
+        whiteSpace: 'nowrap'
+      };
+    }
+
+    /* ------------------------------------------------------------------ Settings */
+
+    function SettingsPage(props) {
+      var settings = (props && props.settings) || {};
+      var setSettings = props && props.setSettings;
+      var slots = slotsOf(settings);
+      var names = presetNames();
+      var currentPreset = str(settings.preset) || str(CORE.DEFAULT_PRESET) || 'four';
+
+      function commit(next) {
+        if (typeof setSettings === 'function') setSettings(next);
+      }
+
+      function patch(extra) {
+        var next = {};
+        var k;
+        for (k in settings) {
+          if (Object.prototype.hasOwnProperty.call(settings, k)) next[k] = settings[k];
+        }
+        for (k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) next[k] = extra[k];
+        }
+        commit(next);
+      }
+
+      function applyPreset(name) {
+        var p = presets()[name];
+        var raw = p && Array.isArray(p.slots) ? p.slots : tokens();
+        var nextSlots = [0, 1, 2, 3].map(function (i) {
+          var v = str(raw[i]);
+          return v || str(tokens()[i % tokens().length]) || 'accent';
+        });
+        patch({ preset: name, slots: nextSlots });
+      }
+
+      function setSlot(index, value) {
+        var nextSlots = slots.slice();
+        nextSlots[index] = str(value) || 'accent';
+        patch({ slots: nextSlots });
+      }
+
+      /* ---- switches ---- */
+      function switchRow(id, label, hint) {
+        var on = settings[id] !== false;
+        return jsx('div', {
+          key: id,
+          'data-wt-row': id,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            minWidth: 0
+          },
+          children: [
+            jsx('div', {
+              key: 'label',
+              style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 },
+              children: [
+                jsx('span', {
+                  key: 't',
+                  style: { fontSize: '13px', color: 'var(--ui-text-primary)' },
+                  children: label
+                }),
+                hint
+                  ? jsx('span', {
+                    key: 'h',
+                    style: { fontSize: '11px', color: 'var(--ui-text-tertiary)' },
+                    children: hint
+                  })
+                  : null
+              ]
+            }),
+            jsx('button', {
+              key: 'switch',
+              type: 'button',
+              role: 'switch',
+              'aria-checked': !!on,
+              'aria-label': label,
+              'data-wt-switch': id,
+              onClick: function () {
+                var p = {};
+                p[id] = !on;
+                patch(p);
+              },
+              style: switchTrack(on),
+              children: jsx('span', { key: 'knob', style: switchKnob(on) })
+            })
+          ]
+        });
+      }
+
+      /* ---- preset row ---- */
+      var presetButtons = names.map(function (name) {
+        var p = presets()[name] || {};
+        var label = str(p.label) || (name.charAt(0).toUpperCase() + name.slice(1));
+        var active = name === currentPreset;
+        return jsx('button', {
+          key: 'preset-' + name,
+          type: 'button',
+          'data-wt-preset': name,
+          'aria-pressed': !!active,
+          onClick: function () { applyPreset(name); },
+          style: buttonStyle(active),
+          children: label
+        });
+      });
+
+      /* ---- four colour slots ---- */
+      var slotRows = [0, 1, 2, 3].map(function (i) {
+        var value = slots[i];
+        var isHex = HEX_RE.test(value);
+        var isToken = tokens().indexOf(value) !== -1;
+        // Unknown/custom values are never echoed back into props — only a known
+        // token or a validated hex renders. The select shows "custom" instead.
+        var isCustom = !isHex && !isToken;
+        var options = tokens().map(function (t) {
+          return jsx('option', { key: 'o-' + t, value: t, children: t });
+        });
+        if (isHex || isCustom) {
+          options = [jsx('option', { key: 'o-custom', value: '', children: 'custom' })].concat(options);
+        }
+        return jsx('div', {
+          key: 'slot-' + i,
+          'data-wt-slot': i,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            minWidth: 0
+          },
+          children: [
+            jsx('span', {
+              key: 'band',
+              style: {
+                flex: '0 0 66px',
+                width: '66px',
+                fontFamily: MONO,
+                fontSize: '11px',
+                color: 'var(--ui-text-secondary)'
+              },
+              children: BAND_LABELS[i]
+            }),
+            jsx('span', {
+              key: 'swatch',
+              'aria-hidden': true,
+              style: {
+                flex: '0 0 auto',
+                width: '12px',
+                height: '12px',
+                borderRadius: '999px',
+                border: '1px solid var(--ui-stroke-secondary)',
+                background: resolve(value)
+              }
+            }),
+            jsx('select', {
+              key: 'select',
+              'data-wt-token': i,
+              'aria-label': 'Slot ' + (i + 1) + ' token (' + BAND_LABELS[i] + ')',
+              value: isToken ? value : '',
+              onChange: function (ev) {
+                var next = ev && ev.target ? ev.target.value : '';
+                setSlot(i, next || PLACEHOLDER_HEX);
+              },
+              style: {
+                flex: '1 1 auto',
+                minWidth: 0,
+                font: 'inherit',
+                fontSize: '12px',
+                padding: '3px 4px',
+                borderRadius: '6px',
+                border: '1px solid var(--ui-stroke-secondary)',
+                background: 'var(--ui-bg-elevated)',
+                color: 'var(--ui-text-primary)'
+              },
+              children: options
+            }),
+            jsx('input', {
+              key: 'hex',
+              type: 'color',
+              'data-wt-hex': i,
+              'aria-label': 'Slot ' + (i + 1) + ' custom hex (' + BAND_LABELS[i] + ')',
+              value: isHex ? value.toLowerCase() : PLACEHOLDER_HEX,
+              onChange: function (ev) {
+                var next = ev && ev.target ? ev.target.value : '';
+                setSlot(i, HEX_RE.test(str(next)) ? str(next).toLowerCase() : PLACEHOLDER_HEX);
+              },
+              style: {
+                flex: '0 0 auto',
+                width: '26px',
+                height: '22px',
+                padding: 0,
+                border: '1px solid var(--ui-stroke-secondary)',
+                borderRadius: '6px',
+                background: 'transparent',
+                cursor: 'pointer'
+              }
+            })
+          ]
+        });
+      });
+
+      /* ---- live preview ---- */
+      var previewFraction = 0.62;
+      var previewSvg = ringMarkup(48, 6, previewFraction, rawColorFor(slots, previewFraction), false);
+
+      // The host wires its fake-wait trigger as a `preview` prop; the contract's
+      // settings.onTest is honoured too so either wiring works.
+      function runTest() {
+        var sources = [
+          props && props.preview,
+          props && props.onTest,
+          settings && settings.onTest
+        ];
+        for (var k = 0; k < sources.length; k += 1) {
+          if (typeof sources[k] === 'function') { sources[k](30); return; }
+        }
+      }
+
+      return jsx('div', {
+        'data-wt-settings': 'wait-timer',
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '14px',
+          padding: '2px 0',
+          font: 'inherit',
+          fontSize: '13px',
+          color: 'var(--ui-text-primary)'
+        },
+        children: [
+          jsx('div', {
+            key: 'switches',
+            style: { display: 'flex', flexDirection: 'column', gap: '10px' },
+            children: [
+              switchRow('chatChip', 'Chat chip', 'Countdown chip above the composer'),
+              switchRow('sendRing', 'Ring around send', 'Depleting ring drawn on the send button')
+            ]
+          }),
+          jsx('div', {
+            key: 'presets',
+            style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+            children: [
+              jsx('span', {
+                key: 'h',
+                style: { fontSize: '11px', color: 'var(--ui-text-tertiary)' },
+                children: 'Preset'
+              }),
+              jsx('div', {
+                key: 'row',
+                role: 'group',
+                'aria-label': 'Preset',
+                style: { display: 'flex', flexWrap: 'wrap', gap: '6px' },
+                children: presetButtons
+              })
+            ]
+          }),
+          jsx('div', {
+            key: 'slots',
+            style: { display: 'flex', flexDirection: 'column', gap: '8px' },
+            children: [
+              jsx('span', {
+                key: 'h',
+                style: { fontSize: '11px', color: 'var(--ui-text-tertiary)' },
+                children: 'Band colours (remaining time)'
+              })
+            ].concat(slotRows)
+          }),
+          jsx('div', {
+            key: 'preview',
+            'data-wt-preview': true,
+            style: { display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 },
+            children: [
+              jsx('span', {
+                key: 'ring',
+                'data-wt-ring': true,
+                'aria-hidden': true,
+                style: { flex: '0 0 auto', width: '48px', height: '48px', display: 'inline-block' },
+                dangerouslySetInnerHTML: { __html: previewSvg }
+              }),
+              jsx('span', {
+                key: 'cap',
+                style: { fontSize: '11px', color: 'var(--ui-text-secondary)', minWidth: 0 },
+                children: 'Preview — 62% remaining'
+              }),
+              jsx('span', {
+                key: 'capswatch',
+                'aria-hidden': true,
+                style: {
+                  flex: '0 0 auto',
+                  width: '9px',
+                  height: '9px',
+                  borderRadius: '999px',
+                  background: colorCssFor(slots, previewFraction)
+                }
+              })
+            ]
+          }),
+          jsx('button', {
+            key: 'test',
+            type: 'button',
+            'data-wt-test': '30s',
+            onClick: function () { runTest(); },
+            style: buttonStyle(false),
+            children: 'Test 30s wait'
+          })
+        ]
+      });
+    }
+
+    /* ---------------------------------------------------------------- Chat chip */
+
+    function chipInfo(model) {
+      var info = { title: '', detail: '', time: '', fraction: null, tone: 'ok' };
+      var fromCore = null;
+      if (typeof CORE.chipText === 'function' && model && model.wait) {
+        try { fromCore = CORE.chipText(model.wait, Date.now()); } catch (e) { fromCore = null; }
+      }
+      info.title = str(model && model.title !== undefined ? model.title : (fromCore && fromCore.title)) || 'Waiting on you';
+      info.detail = str(model && model.detail !== undefined ? model.detail : (fromCore && fromCore.detail));
+      info.time = str(model && model.time !== undefined ? model.time : (fromCore && fromCore.time));
+      var f = model && model.fraction !== undefined ? model.fraction : (fromCore ? fromCore.fraction : null);
+      info.fraction = isNum(f) ? clamp01(f) : null;
+      info.tone = str(model && model.tone ? model.tone : (fromCore && fromCore.tone)) || 'ok';
+      return info;
+    }
+
+    function toneColor(tone) {
+      if (tone === 'danger') return 'var(--ui-red)';
+      if (tone === 'warn') return 'var(--ui-yellow)';
+      return 'var(--ui-green)';
+    }
+
+    function ChatChip(props) {
+      var model = (props && props.model) || null;
+      if (!model) return null;
+
+      var info = chipInfo(model);
+      var svg = ringMarkup(
+        18,
+        2,
+        info.fraction,
+        modelColor(model, info.fraction === null ? 1 : info.fraction),
+        info.fraction === null
+      );
+
+      var children = [
+        jsx('span', {
+          key: 'tone',
+          'data-wt-tone': info.tone,
+          'aria-hidden': true,
+          style: {
+            flex: '0 0 auto',
+            width: '7px',
+            height: '7px',
+            borderRadius: '999px',
+            background: toneColor(info.tone)
+          }
+        }),
+        jsx('span', {
+          key: 'title',
+          style: {
+            flex: '0 0 auto',
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+            color: 'var(--ui-text-primary)'
+          },
+          children: info.title
+        })
+      ];
+
+      if (info.detail) {
+        children.push(jsx('span', {
+          key: 'detail',
+          'data-wt-detail': true,
+          title: info.detail,
+          style: {
+            flex: '1 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            color: 'var(--ui-text-secondary)'
+          },
+          children: info.detail
+        }));
+      } else {
+        children.push(jsx('span', { key: 'spacer', style: { flex: '1 1 auto', minWidth: 0 } }));
+      }
+
+      children.push(jsx('span', {
+        key: 'time',
+        'data-wt-time': true,
+        style: {
+          flex: '0 0 auto',
+          fontFamily: MONO,
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+          color: 'var(--ui-text-secondary)'
+        },
+        children: info.time
+      }));
+
+      children.push(jsx('span', {
+        key: 'ring',
+        'data-wt-ring': true,
+        'aria-hidden': true,
+        style: { flex: '0 0 auto', width: '18px', height: '18px', display: 'inline-block' },
+        dangerouslySetInnerHTML: { __html: svg }
+      }));
+
+      children.push(jsx('button', {
+        key: 'dismiss',
+        type: 'button',
+        'data-wt-dismiss': true,
+        'aria-label': 'Dismiss wait',
+        title: 'Dismiss',
+        onClick: function (ev) {
+          if (typeof model.onDismiss === 'function') model.onDismiss(ev);
+        },
+        style: {
+          flex: '0 0 auto',
+          padding: '0 2px',
+          border: 'none',
+          background: 'transparent',
+          color: 'var(--ui-text-tertiary)',
+          font: 'inherit',
+          fontSize: '13px',
+          lineHeight: 1,
+          cursor: 'pointer'
+        },
+        children: '\u00d7'
+      }));
+
+      return jsx('div', {
+        'data-wt-chip': 'wait-timer',
+        role: 'status',
+        'aria-live': 'polite',
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '7px',
+          minWidth: 0,
+          maxWidth: '100%',
+          boxSizing: 'border-box',
+          margin: '4px 0',
+          padding: '4px 8px',
+          borderRadius: '8px',
+          border: '1px solid var(--ui-stroke-secondary)',
+          background: 'var(--ui-bg-elevated)',
+          color: 'var(--ui-text-primary)',
+          font: 'inherit',
+          fontSize: '11.5px',
+          lineHeight: '1.25',
+          overflow: 'hidden'
+        },
+        children: children
+      });
+    }
+
+    /* ---------------------------------------------------------------- Send ring */
+
+    function SendRing(props) {
+      var model = (props && props.model) || null;
+      var anchorRef = useRef(null);
+      var overlayRef = useRef(null);
+      var liveRef = useRef(null);
+
+      // Kept current on every render so the rAF loop never needs to re-subscribe.
+      var fraction = model && isNum(model.fraction) ? clamp01(model.fraction) : null;
+      liveRef.current = {
+        fraction: fraction,
+        color: modelColor(model, fraction === null ? 1 : fraction),
+        animate: fraction === null
+      };
+
+      var active = !!model && typeof document !== 'undefined';
+
+      useEffect(function () {
+        if (!active) return undefined;
+        if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return undefined;
+
+        var alive = true;
+        var raf = 0;
+        var last = 0;
+        var ro = null;
+        var anchor = anchorRef.current;
+
+        function findButton() {
+          var a = anchorRef.current;
+          if (!a || !a.parentElement) return null;
+          var btn = null;
+          try {
+            btn = a.parentElement.querySelector('button[type="submit"]');
+          } catch (e) {
+            btn = null;
+          }
+          return btn || null;
+        }
+
+        function hide() {
+          var o = overlayRef.current;
+          if (!o) return;
+          o.style.opacity = '0';
+          o.style.width = '0px';
+          o.style.height = '0px';
+          if (o.innerHTML) o.innerHTML = '';
+        }
+
+        function paint(btn) {
+          var o = overlayRef.current;
+          if (!o) return;
+          var rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+          if (!rect || (!rect.width && !rect.height)) { hide(); return; }
+          var live = liveRef.current || { fraction: null, color: 'var(--ui-accent)', animate: true };
+          var size = Math.max(8, Math.round(rect.height) + 6);
+          var svg = ringMarkup(size, 3, live.fraction, live.color, live.animate);
+          if (!svg) { hide(); return; }
+          // Safe: `svg` comes from CORE.ringSvg, which validates colour/geometry via
+          // resolveColor, and safeSvg() additionally refuses <script>/on*/javascript:.
+          if (o.innerHTML !== svg) o.innerHTML = svg;
+          var left = rect.left + rect.width / 2 - size / 2;
+          var top = rect.top + rect.height / 2 - size / 2;
+          o.style.transform = 'translate(' + Math.round(left) + 'px,' + Math.round(top) + 'px)';
+          o.style.width = size + 'px';
+          o.style.height = size + 'px';
+          o.style.opacity = '1';
+        }
+
+        // ~10fps: rAF ticks at display speed, but we only measure/paint every 100ms.
+        function tick(ts) {
+          if (!alive) return;
+          raf = window.requestAnimationFrame(tick);
+          if (last && ts - last < 100) return;
+          last = ts;
+          var btn = findButton();
+          if (!btn) { hide(); return; }
+          paint(btn);
+        }
+
+        function invalidate() { last = 0; }
+
+        if (anchor && typeof window.ResizeObserver === 'function') {
+          try {
+            ro = new window.ResizeObserver(invalidate);
+            ro.observe(anchor);
+          } catch (e) { ro = null; }
+        }
+        window.addEventListener('resize', invalidate);
+        window.addEventListener('scroll', invalidate, true);
+        raf = window.requestAnimationFrame(tick);
+
+        return function cleanup() {
+          alive = false;
+          if (raf) window.cancelAnimationFrame(raf);
+          if (ro && typeof ro.disconnect === 'function') ro.disconnect();
+          window.removeEventListener('resize', invalidate);
+          window.removeEventListener('scroll', invalidate, true);
+          var o = overlayRef.current;
+          if (o) {
+            o.innerHTML = '';
+            o.style.opacity = '0';
+          }
+        };
+      }, [active]);
+
+      if (!model) return null;
+      if (typeof document === 'undefined') return null;
+
+      return jsx('span', {
+        ref: anchorRef,
+        'data-wt-anchor': 'wait-timer',
+        'aria-hidden': true,
+        style: {
+          display: 'inline-block',
+          flex: '0 0 auto',
+          width: 0,
+          height: 0,
+          margin: 0,
+          padding: 0,
+          border: 0,
+          overflow: 'visible',
+          pointerEvents: 'none'
+        },
+        children: jsx('span', {
+          key: 'overlay',
+          ref: overlayRef,
+          'data-wt-ring-overlay': true,
+          'aria-hidden': true,
+          style: {
+            position: 'fixed',
+            left: 0,
+            top: 0,
+            width: '0px',
+            height: '0px',
+            opacity: 0,
+            pointerEvents: 'none',
+            zIndex: 4,
+            willChange: 'transform'
+          }
+        })
+      });
+    }
+
+    /* ------------------------------------------------------------------- STYLE */
+
+    var CSS = [
+      // Indeterminate march. CORE.ringSvg also emits its own inline
+      // `@keyframes wt-ring-march` for the SVG; this mounted copy is the shared
+      // fallback the host relies on (and the name the contract pins).
+      '@keyframes wt-march{',
+      '  0%{stroke-dashoffset:0}',
+      '  100%{stroke-dashoffset:-72}',
+      '}',
+      '[data-wt-ring] svg,',
+      '[data-wt-ring-overlay] svg{display:block;overflow:visible}',
+      '[data-wt-ring] circle,',
+      '[data-wt-ring-overlay] circle{transition: stroke 600ms ease}',
+      '[data-wt-chip] [data-wt-dismiss]:hover{color:var(--ui-text-primary)}',
+      '@media (prefers-reduced-motion: reduce){',
+      '  [data-wt-ring] circle,',
+      '  [data-wt-ring-overlay] circle{transition:none!important}',
+      '  .wt-ring-march{animation:none!important}',
+      '}'
+    ].join('\n');
+
+    function STYLE() {
+      return jsx('style', {
+        'data-wt-style': 'wait-timer',
+        dangerouslySetInnerHTML: { __html: CSS }
+      });
+    }
+
+    return {
+      SettingsPage: SettingsPage,
+      ChatChip: ChatChip,
+      SendRing: SendRing,
+      STYLE: STYLE
+    };
+  }
+
+  return {
+    create: create,
+    BAND_LABELS: BAND_LABELS
+  };
+})();
+
+// ---- src/host.js ----
+// WT_HOST — ctx wiring for the Wait Timer desktop plugin.
+// Event/poll state machine, contributions, settings page, palette commands.
+// Pure of imports: every dependency arrives through deps so the same file can
+// run under the test harness and inside the concatenated bundle.
+
+const WT_HOST = (() => {
+  const DEFAULT_SETTINGS = {
+    enabled: true,
+    chatChip: true,
+    sendRing: true,
+    preset: 'four',
+    slots: ['accent', 'green', 'yellow', 'red'],
+  };
+
+  const SETTLE_TYPES = { 'clarify.request': 'clarify', 'approval.request': 'approval' };
+  const EVENT_TYPES = ['clarify.request', 'approval.request', 'clarify.settled', 'approval.settled'];
+  const POLL_MS = 3000;
+  const TICK_MS = 250;
+  const PREVIEW_MS = 30000;
+
+  function isFn(v) {
+    return typeof v === 'function';
+  }
+
+  function nowDefault() {
+    return Date.now();
+  }
+
+  function makeFallbackAtom(initial) {
+    let value = initial;
+    const subs = new Set();
+    return {
+      get: () => value,
+      set: (next) => {
+        value = next;
+        subs.forEach((fn) => {
+          try {
+            fn(value);
+          } catch (err) {
+            /* subscriber errors must not break the timer */
+          }
+        });
+      },
+      subscribe: (fn) => {
+        subs.add(fn);
+        return () => subs.delete(fn);
+      },
+    };
+  }
+
+  function cloneSettings(input) {
+    const base = input && typeof input === 'object' ? input : {};
+    return {
+      enabled: base.enabled !== false,
+      chatChip: base.chatChip !== false,
+      sendRing: base.sendRing !== false,
+      preset: typeof base.preset === 'string' ? base.preset : DEFAULT_SETTINGS.preset,
+      slots: Array.isArray(base.slots) && base.slots.length === 4
+        ? base.slots.slice(0, 4)
+        : DEFAULT_SETTINGS.slots.slice(),
+    };
+  }
+
+  function create(ctx, deps) {
+    const d = deps || {};
+    const core = d.CORE || {};
+    const ui = d.UI || {};
+    const host = d.host || {};
+    const areaNames = d.areas || {};
+    const AREA_TOP = areaNames.composerTop || 'composer.top';
+    const AREA_ACTIONS = areaNames.composerActions || 'composer.actions';
+    const AREA_PALETTE = areaNames.palette || 'palette';
+
+    const jsx = isFn(d.jsx) ? d.jsx : (type, props) => ({ type, props: props || {} });
+    const atom = isFn(d.atom) ? d.atom : makeFallbackAtom;
+    const useValue = isFn(d.useValue) ? d.useValue : (a) => (a && isFn(a.get) ? a.get() : undefined);
+    const now = isFn(d.now) ? d.now : nowDefault;
+    const timers = d.timers || {};
+    // Prefer the context's scoped timers: they are cleared on unload/reload, so a
+    // poller can never outlive the plugin. Each returns a disposer, not an id.
+    const ctxInterval = isFn(ctx && ctx.setInterval) ? ctx.setInterval : null;
+    const every = isFn(timers.setInterval)
+      ? timers.setInterval
+      : ctxInterval
+        ? (fn, ms) => ctxInterval(fn, ms)
+        : (fn, ms) => setInterval(fn, ms);
+    const clearEvery = isFn(timers.clearInterval)
+      ? timers.clearInterval
+      : ctxInterval
+        ? (handle) => { if (isFn(handle)) handle(); }
+        : (id) => clearInterval(id);
+
+    let started = false;
+    let disposed = false;
+    let seq = 0;
+    let lastFocused = null;
+    let ticker = null;
+    let poller = null;
+    let generic = null;
+    let preview = null;
+    const waits = new Map();
+    const eventOffs = [];
+    const mounts = new Map();
+    let settingsPageDisposer = null;
+
+    function storedSettings() {
+      try {
+        if (ctx && ctx.storage && isFn(ctx.storage.get)) {
+          const raw = ctx.storage.get('settings', DEFAULT_SETTINGS);
+          if (raw && typeof raw === 'object') return cloneSettings(raw);
+        }
+      } catch (err) {
+        /* fall through to defaults */
+      }
+      return cloneSettings(DEFAULT_SETTINGS);
+    }
+
+    const store = atom({ wait: null, model: null, settings: storedSettings() });
+
+    function readState() {
+      return store.get() || { wait: null, model: null, settings: cloneSettings(DEFAULT_SETTINGS) };
+    }
+
+    function focusedId() {
+      try {
+        const src = (host && host.state && host.state.focusedSessionId) || null;
+        if (src && isFn(src.get)) {
+          const v = src.get();
+          return v == null || v === '' ? null : String(v);
+        }
+      } catch (err) {
+        /* no focus information available */
+      }
+      return null;
+    }
+
+    function persistSettings(next) {
+      try {
+        if (ctx && ctx.storage && isFn(ctx.storage.set)) ctx.storage.set('settings', next);
+      } catch (err) {
+        /* storage is best effort */
+      }
+    }
+
+    function presetSlots(name) {
+      const presets = core.PRESETS || {};
+      const entry = presets[name];
+      if (entry && Array.isArray(entry.slots) && entry.slots.length === 4) return entry.slots.slice(0, 4);
+      return null;
+    }
+
+    function normalizeSettings(patch) {
+      const prev = readState().settings || cloneSettings(DEFAULT_SETTINGS);
+      const merged = Object.assign({}, prev, patch || {});
+      const next = cloneSettings(merged);
+      if (patch && patch.preset && !patch.slots) {
+        const fromPreset = presetSlots(next.preset);
+        if (fromPreset) next.slots = fromPreset;
+      }
+      if (core.PRESETS && !core.PRESETS[next.preset]) {
+        next.preset = core.DEFAULT_PRESET || DEFAULT_SETTINGS.preset;
+      }
+      return next;
+    }
+
+    function fallbackFraction(wait, at) {
+      if (wait.endsAt == null) return null;
+      const span = wait.endsAt - wait.startedAt;
+      if (!(span > 0)) return 0;
+      const left = (wait.endsAt - at) / span;
+      return Math.max(0, Math.min(1, left));
+    }
+
+    function fallbackClock(ms) {
+      const total = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      const two = (n) => (n < 10 ? '0' + n : String(n));
+      return h > 0 ? h + ':' + two(m) + ':' + two(s) : m + ':' + two(s);
+    }
+
+    function fallbackChipText(wait, at) {
+      const titles = { clarify: 'Clarify question', approval: 'Approval needed', generic: 'Waiting on you' };
+      const tone = wait.endsAt == null
+        ? 'ok'
+        : fallbackFraction(wait, at) <= 0.25
+          ? 'danger'
+          : fallbackFraction(wait, at) <= 0.5
+            ? 'warn'
+            : 'ok';
+      return {
+        title: titles[wait.kind] || titles.generic,
+        detail: wait.reason || '',
+        time: wait.endsAt != null
+          ? fallbackClock(wait.endsAt - at)
+          : 'waiting ' + fallbackClock(at - wait.startedAt),
+        fraction: fallbackFraction(wait, at),
+        tone,
+      };
+    }
+
+    function buildModel(wait, settings) {
+      if (!wait) return null;
+      const at = now();
+      const fraction = wait.endsAt != null
+        ? (isFn(core.remainingFraction) ? core.remainingFraction(wait.startedAt, wait.endsAt, at) : fallbackFraction(wait, at))
+        : null;
+      const text = isFn(core.chipText) ? core.chipText(wait, at) : fallbackChipText(wait, at);
+      let color = 'accent';
+      if (fraction != null && isFn(core.slotColor)) {
+        try {
+          color = core.slotColor(settings.slots, fraction);
+        } catch (err) {
+          color = 'accent';
+        }
+      }
+      return Object.assign({}, text, {
+        kind: wait.kind,
+        startedAt: wait.startedAt,
+        endsAt: wait.endsAt,
+        reason: wait.reason || '',
+        fraction: fraction == null ? null : fraction,
+        color: color,
+        source: wait.source,
+        onDismiss: dismissCurrent,
+      });
+    }
+
+    function isLive(wait) {
+      if (!wait) return false;
+      if (wait.endsAt == null) return true;
+      return now() < wait.endsAt;
+    }
+
+    function pickActive() {
+      if (preview && isLive(preview)) return preview;
+      const focus = focusedId();
+      let best = null;
+      waits.forEach((w) => {
+        if (focus && w.sessionId && w.sessionId !== focus) return;
+        if (!best || w.startedAt >= best.startedAt) best = w;
+      });
+      if (best) return best;
+      if (generic && (!focus || generic.sessionId === focus)) return generic;
+      return null;
+    }
+
+    function ensureTicker(on) {
+      if (on && !ticker) {
+        ticker = every(onTick, TICK_MS);
+      } else if (!on && ticker != null) {
+        clearEvery(ticker);
+        ticker = null;
+      }
+    }
+
+    function publish() {
+      const focus = focusedId();
+      if (focus !== lastFocused) {
+        lastFocused = focus;
+        if (generic && generic.sessionId !== focus) generic = null;
+        if (preview && preview.sessionId !== focus) preview = null;
+      }
+      if (preview && preview.endsAt != null && now() >= preview.endsAt) preview = null;
+
+      const current = readState();
+      const wait = pickActive();
+      const model = buildModel(wait, current.settings || DEFAULT_SETTINGS);
+      const next = { wait: wait, model: model, settings: current.settings || DEFAULT_SETTINGS };
+      if (current.wait !== next.wait || current.model !== next.model) store.set(next);
+      ensureTicker(!!wait);
+      return next;
+    }
+
+    function onTick() {
+      if (disposed) return;
+      publish();
+    }
+
+    function dismissCurrent() {
+      if (preview) {
+        preview = null;
+        publish();
+        return;
+      }
+      const active = pickActive();
+      if (active && active.source === 'event') waits.delete(active.promptId);
+      else if (active && active.source === 'poll') generic = null;
+      publish();
+    }
+
+    function eventPayload(evt) {
+      const e = evt && typeof evt === 'object' ? evt : {};
+      const payload = e.payload && typeof e.payload === 'object' ? e.payload : e;
+      const sessionId = e.sessionId != null
+        ? e.sessionId
+        : e.session_id != null
+          ? e.session_id
+          : payload.session_id != null
+            ? payload.session_id
+            : payload.sessionId != null
+              ? payload.sessionId
+              : null;
+      return { payload: payload, sessionId: sessionId == null ? null : String(sessionId) };
+    }
+
+    function handleEvent(type, evt) {
+      if (!type) return null;
+      const parsed = eventPayload(evt);
+      const payload = parsed.payload;
+      const sessionId = parsed.sessionId;
+      const promptId = payload.prompt_id != null
+        ? payload.prompt_id
+        : payload.promptId != null
+          ? payload.promptId
+          : null;
+
+      if (EVENT_TYPES.indexOf(type) >= 0 && SETTLE_TYPES[type]) {
+        const startedAt = now();
+        const rawTimeout = payload.timeout_s != null ? payload.timeout_s : payload.timeoutS;
+        const timeout = Number(rawTimeout);
+        const hasDeadline = Number.isFinite(timeout) && timeout > 0;
+        const kind = SETTLE_TYPES[type];
+        const reason = payload.question != null
+          ? String(payload.question)
+          : payload.command != null
+            ? String(payload.command)
+            : payload.description != null
+              ? String(payload.description)
+              : payload.title != null
+                ? String(payload.title)
+                : '';
+        const id = promptId != null ? String(promptId) : '__evt_' + ++seq;
+        waits.set(id, {
+          promptId: id,
+          kind: kind,
+          source: 'event',
+          startedAt: startedAt,
+          endsAt: hasDeadline ? startedAt + Math.round(timeout * 1000) : null,
+          reason: reason,
+          sessionId: sessionId,
+          choices: Array.isArray(payload.choices) ? payload.choices.slice() : null,
+        });
+        if (generic && (!sessionId || generic.sessionId === sessionId)) generic = null;
+      } else if (type === 'clarify.settled' || type === 'approval.settled') {
+        let cleared = false;
+        if (promptId != null) cleared = waits.delete(String(promptId));
+        if (!cleared && sessionId) {
+          Array.from(waits.keys()).forEach((key) => {
+            const w = waits.get(key);
+            if (w && w.sessionId === sessionId) waits.delete(key);
+          });
+        }
+        if (!cleared && promptId == null && !sessionId) waits.clear();
+      }
+      publish();
+      return readState();
+    }
+
+    function bindEvents() {
+      // ctx.onEvent is the tracked seam: the host removes the listener on
+      // unload/reload/disable. host.onEvent is its untracked twin, kept only as
+      // a fallback for older hosts.
+      const on = isFn(ctx && ctx.onEvent) ? ctx.onEvent : isFn(host.onEvent) ? host.onEvent : null;
+      if (!on) return;
+      EVENT_TYPES.forEach((type) => {
+        let off = null;
+        try {
+          off = on(type, (evt) => handleEvent(type, evt));
+        } catch (err) {
+          off = null;
+        }
+        if (isFn(off)) eventOffs.push(off);
+      });
+    }
+
+    function hasFocusedEventWait(focus) {
+      let found = false;
+      waits.forEach((w) => {
+        if (focus && w.sessionId && w.sessionId !== focus) return;
+        found = true;
+      });
+      return found;
+    }
+
+    function pollOnce() {
+      const focus = focusedId();
+      if (!focus) return Promise.resolve(null);
+      const active = pickActive();
+      if (active && active.endsAt != null) return Promise.resolve(null);
+      if (hasFocusedEventWait(focus)) {
+        if (generic && generic.sessionId === focus) {
+          generic = null;
+          publish();
+        }
+        return Promise.resolve(null);
+      }
+      let req = null;
+      try {
+        req = host.request('session.active_list', {});
+      } catch (err) {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(req)
+        .then((res) => {
+          if (disposed) return null;
+          const sessions = res && Array.isArray(res.sessions) ? res.sessions : [];
+          const row = sessions.filter((s) => s && String(s.id) === focus)[0] || null;
+          const waiting = !!row && row.status === 'waiting';
+          if (waiting) {
+            if (!generic || generic.sessionId !== focus) {
+              generic = {
+                promptId: '__generic__',
+                kind: 'generic',
+                source: 'poll',
+                startedAt: now(),
+                endsAt: null,
+                reason: '',
+                sessionId: focus,
+                choices: null,
+              };
+            }
+          } else if (generic && generic.sessionId === focus) {
+            generic = null;
+          }
+          publish();
+          return readState();
+        })
+        .catch(() => null);
+    }
+
+    function startPoll() {
+      if (poller != null) return;
+      poller = every(() => {
+        if (disposed) return;
+        pollOnce();
+      }, POLL_MS);
+    }
+
+    function unmount(key) {
+      const off = mounts.get(key);
+      if (off) {
+        try {
+          off();
+        } catch (err) {
+          /* disposer errors are non-fatal */
+        }
+        mounts.delete(key);
+      }
+    }
+
+    function contribute(id, cfg) {
+      let res = null;
+      try {
+        res = ctx.register(Object.assign({ id: id }, cfg));
+      } catch (err) {
+        res = null;
+      }
+      if (isFn(res)) return res;
+      return () => {
+        try {
+          if (isFn(ctx.unregister)) ctx.unregister(id);
+          else if (isFn(ctx.remove)) ctx.remove(id);
+        } catch (err) {
+          /* nothing else to release */
+        }
+      };
+    }
+
+    function mount(key, id, cfg) {
+      unmount(key);
+      mounts.set(key, contribute(id, cfg));
+    }
+
+    // A contribution's `render` runs once per area snapshot, so a view that read
+    // the store directly would freeze at first paint. Each surface mounts a
+    // component that subscribes to the store, so the timer actually ticks.
+    function live(view) {
+      const Live = function WaitTimerLive() {
+        return view(useValue(store));
+      };
+      Live.displayName = 'WaitTimerLive';
+      return () => jsx(Live, {});
+    }
+
+    function chipView(s) {
+      if (!s || !s.settings || !s.settings.enabled || !s.settings.chatChip) return null;
+      if (!s.wait || !s.model || !isFn(ui.ChatChip)) return null;
+      return jsx(ui.ChatChip, { model: s.model });
+    }
+
+    function ringView(s) {
+      if (!s || !s.settings || !s.settings.enabled || !s.settings.sendRing) return null;
+      if (!s.wait || !s.model || !isFn(ui.SendRing)) return null;
+      return jsx(ui.SendRing, { model: s.model });
+    }
+
+    function settingsView(s) {
+      if (!isFn(ui.SettingsPage)) return null;
+      return jsx(ui.SettingsPage, {
+        settings: (s && s.settings) || cloneSettings(DEFAULT_SETTINGS),
+        setSettings: setSettings,
+        preview: previewWait,
+        state: s,
+      });
+    }
+
+    function reconcile() {
+      const s = readState().settings || cloneSettings(DEFAULT_SETTINGS);
+      if (!s.enabled || !s.chatChip) unmount('chip');
+      else if (!mounts.has('chip')) {
+        mount('chip', 'wait-timer.chip', {
+          area: AREA_TOP,
+          order: 25,
+          title: 'Wait Timer',
+          data: { placement: 'chatChip' },
+          render: live(chipView),
+        });
+      }
+      if (!s.enabled || !s.sendRing) unmount('ring');
+      else if (!mounts.has('ring')) {
+        mount('ring', 'wait-timer.ring', {
+          area: AREA_ACTIONS,
+          order: 25,
+          title: 'Wait Timer ring',
+          data: { placement: 'sendRing' },
+          render: live(ringView),
+        });
+      }
+    }
+
+    function setSettings(patch) {
+      const next = normalizeSettings(patch);
+      const current = readState();
+      store.set({ wait: current.wait, model: current.model, settings: next });
+      persistSettings(next);
+      reconcile();
+      publish();
+      return next;
+    }
+
+    function toggleFlag(flag) {
+      const s = readState().settings || DEFAULT_SETTINGS;
+      return setSettings({ [flag]: !s[flag] });
+    }
+
+    function previewWait(seconds) {
+      const span = Number(seconds);
+      const ms = Number.isFinite(span) && span > 0 ? span * 1000 : PREVIEW_MS;
+      const at = now();
+      preview = {
+        promptId: '__preview__',
+        kind: 'generic',
+        source: 'preview',
+        startedAt: at,
+        endsAt: at + ms,
+        reason: 'Preview wait',
+        sessionId: focusedId(),
+        choices: null,
+      };
+      publish();
+      return readState();
+    }
+
+    function paletteCommand(id, title, run) {
+      // A palette row is a data contribution: the palette builds from
+      // `data.label` and `data.run` (PaletteContribution) and silently drops a
+      // row without a label, so the label has to live in `data`, not only in
+      // the contribution `title`.
+      return {
+        id: id,
+        area: AREA_PALETTE,
+        title: title,
+        data: { label: title, run: run },
+      };
+    }
+
+    function registerSettings() {
+      if (!isFn(ctx.registerSettingsPage)) return;
+      try {
+        const res = ctx.registerSettingsPage({
+          id: 'wait-timer',
+          title: 'Wait Timer',
+          icon: 'timer',
+          render: live(settingsView),
+        });
+        settingsPageDisposer = isFn(res) ? res : null;
+      } catch (err) {
+        settingsPageDisposer = null;
+      }
+    }
+
+    function registerCommands() {
+      mount('cmd-chip', 'wait-timer.toggle-chat-chip', paletteCommand(
+        'wait-timer.toggle-chat-chip',
+        'Wait Timer: toggle chat chip',
+        () => toggleFlag('chatChip')
+      ));
+      mount('cmd-ring', 'wait-timer.toggle-send-ring', paletteCommand(
+        'wait-timer.toggle-send-ring',
+        'Wait Timer: toggle send ring',
+        () => toggleFlag('sendRing')
+      ));
+      mount('cmd-preview', 'wait-timer.preview', paletteCommand(
+        'wait-timer.preview',
+        'Wait Timer: preview a 30s wait',
+        () => previewWait(30)
+      ));
+    }
+
+    function start() {
+      if (started || disposed) return api;
+      started = true;
+      bindEvents();
+      registerSettings();
+      registerCommands();
+      reconcile();
+      startPoll();
+      publish();
+      return api;
+    }
+
+    function stop() {
+      if (disposed) return;
+      disposed = true;
+      started = false;
+      ensureTicker(false);
+      if (poller != null) {
+        clearEvery(poller);
+        poller = null;
+      }
+      while (eventOffs.length) {
+        const off = eventOffs.pop();
+        try {
+          off();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      Array.from(mounts.keys()).forEach(unmount);
+      if (settingsPageDisposer) {
+        try {
+          settingsPageDisposer();
+        } catch (err) {
+          /* ignore */
+        }
+        settingsPageDisposer = null;
+      }
+      persistSettings(readState().settings);
+      waits.clear();
+      generic = null;
+      preview = null;
+    }
+
+    const api = {
+      start: start,
+      stop: stop,
+      setSettings: setSettings,
+      settings: () => readState().settings,
+      preview: previewWait,
+      __test: {
+        state: readState,
+        wait: () => readState().wait,
+        model: () => readState().model,
+        settings: () => readState().settings,
+        emit: handleEvent,
+        tick: onTick,
+        poll: pollOnce,
+        preview: previewWait,
+        setSettings: setSettings,
+        dismiss: dismissCurrent,
+        focused: focusedId,
+        pendingTimers: () => ({ ticker: ticker != null, poller: poller != null }),
+        internals: () => ({ waits: waits.size, generic: !!generic, preview: !!preview }),
+      },
+    };
+
+    return api;
+  }
+
+  return { create: create, DEFAULT_SETTINGS: DEFAULT_SETTINGS };
+})();
+
+const __WT_UI_INSTANCE = WT_UI && typeof WT_UI.create === 'function'
+  ? WT_UI.create({
+      jsx: jsx,
+      atom: atom,
+      useValue: useValue,
+      useRef: useRef,
+      useEffect: useEffect,
+      CORE: WT_CORE,
+    })
+  : WT_UI;
+
+const __WT_PLUGIN = {
+  id: 'wait-timer',
+  name: 'Wait Timer',
+  register(ctx) {
+    if (!ctx || typeof ctx.register !== 'function') return null;
+    const areaNames = {
+      composerTop: (COMPOSER_AREAS && COMPOSER_AREAS.top) || 'composer.top',
+      composerActions: (COMPOSER_AREAS && COMPOSER_AREAS.actions) || 'composer.actions',
+      palette: PALETTE_AREA || 'palette',
+    };
+    const instance = WT_HOST.create(ctx, {
+      host: host,
+      jsx: jsx,
+      atom: atom,
+      useValue: useValue,
+      CORE: WT_CORE,
+      UI: __WT_UI_INSTANCE,
+      areas: areaNames,
+    });
+    instance.start();
+    if (typeof ctx.onDispose === 'function') ctx.onDispose(() => instance.stop());
+    try {
+      ctx.waitTimer = instance;
+    } catch (err) {
+      /* non-writable ctx is fine */
+    }
+    return instance;
+  },
+};
+
+export default __WT_PLUGIN;

@@ -1,0 +1,5 @@
+# Generated at build time; regenerate with `node scripts/preview.mjs`
+preview.html
+
+# Harness scratch bundle (built with --fixtures)
+harness/.build/

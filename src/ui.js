@@ -1,0 +1,876 @@
+/*
+ * Wait Timer — UI layer (WT_UI).
+ *
+ * Runs inside the Hermes desktop renderer. This file is NOT compiled: no JSX
+ * syntax, no local imports, no `react` import. Everything arrives through
+ * `deps` (`jsx`, `useRef`/`useEffect`/`useState`/`useMemo`, `CORE`).
+ * SettingsPage and ChatChip are pure functions; only SendRing touches hooks.
+ *
+ * Build contract: colours come only from theme CSS vars (or a user hex that has
+ * already been through CORE.resolveColor). No literal rgb()/hex styling, and we
+ * never set a page background.
+ *
+ * Every component is callable as a plain function (tests stub the hooks).
+ */
+const WT_UI = (function () {
+  'use strict';
+
+  /** Band labels, index === slot index === CORE.bandIndex(fraction). */
+  var BAND_LABELS = ['100-75%', '75-50%', '50-25%', '25-0%'];
+
+  /** Fallback swatch for `<input type="color">` when a slot holds a token. This is a
+   *  control VALUE (the native picker requires a #rrggbb), never a style. */
+  var PLACEHOLDER_HEX = '#808080';
+
+  var HEX_RE = /^#[0-9a-f]{6}$/i;
+  var PRESET_ORDER = ['solid', 'two', 'three', 'four'];
+  var MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  var DEFAULT_TOKENS = ['accent', 'green', 'yellow', 'red'];
+
+  function str(v) {
+    return v === null || v === undefined ? '' : String(v);
+  }
+
+  function isNum(v) {
+    return typeof v === 'number' && isFinite(v);
+  }
+
+  function clamp01(v) {
+    if (!isNum(v)) return 0;
+    if (v < 0) return 0;
+    if (v > 1) return 1;
+    return v;
+  }
+
+  function vanillaJsx(type, props) {
+    return { type: type, props: props || {} };
+  }
+
+  function create(deps) {
+    var d = deps || {};
+
+    var jsx = typeof d.jsx === 'function' ? d.jsx : vanillaJsx;
+    var useRef = typeof d.useRef === 'function' ? d.useRef : function (v) { return { current: v === undefined ? null : v }; };
+    var useEffect = typeof d.useEffect === 'function' ? d.useEffect : function () {};
+    var CORE = d.CORE || {};
+
+    /* ---------------------------------------------------------------- core shims */
+
+    function tokens() {
+      var t = CORE.TOKENS;
+      return Array.isArray(t) && t.length ? t : DEFAULT_TOKENS;
+    }
+
+    function presets() {
+      var p = CORE.PRESETS;
+      return p && typeof p === 'object' ? p : {};
+    }
+
+    function presetNames() {
+      var p = presets();
+      var known = PRESET_ORDER.filter(function (n) { return !!p[n]; });
+      var extra = Object.keys(p).filter(function (n) { return PRESET_ORDER.indexOf(n) === -1; });
+      var all = known.concat(extra);
+      return all.length ? all : PRESET_ORDER.slice();
+    }
+
+    /**
+     * Resolve a slot value to a safe CSS colour. CORE.resolveColor is the single
+     * authority (it only allows tokens + /^#[0-9a-f]{6}$/); the local fallback
+     * mirrors it so the UI degrades safely if CORE is partial.
+     */
+    function resolve(value) {
+      if (typeof CORE.resolveColor === 'function') {
+        try {
+          var out = CORE.resolveColor(value);
+          if (typeof out === 'string' && out) return out;
+        } catch (e) { /* fall through */ }
+      }
+      var v = str(value);
+      if (tokens().indexOf(v) !== -1) return 'var(--ui-' + v + ')';
+      if (HEX_RE.test(v)) return v;
+      return 'var(--ui-accent)';
+    }
+
+    /** Four slot values for a settings bag (falls back to the preset, then to tokens). */
+    function slotsOf(source) {
+      var s = source || {};
+      var raw = Array.isArray(s.slots) ? s.slots : null;
+      if (!raw) {
+        var p = presets()[s.preset] || presets()[CORE.DEFAULT_PRESET] || presets().four;
+        raw = p && Array.isArray(p.slots) ? p.slots : tokens();
+      }
+      var fallback = tokens();
+      return [0, 1, 2, 3].map(function (i) {
+        var v = str(raw[i]);
+        return v || str(fallback[i % fallback.length]) || 'accent';
+      });
+    }
+
+    function bandOf(fraction) {
+      var f = clamp01(fraction);
+      if (typeof CORE.bandIndex === 'function') {
+        try {
+          var i = CORE.bandIndex(f);
+          if (isNum(i)) return Math.min(3, Math.max(0, Math.round(i)));
+        } catch (e) { /* fall through */ }
+      }
+      return Math.min(3, Math.floor((1 - f) * 4));
+    }
+
+    /**
+     * RAW slot value (token name or #rrggbb) for the band covering `fraction`.
+     * This — not a resolved `var(--ui-*)` — is what goes into ringSvg, because
+     * ringSvg applies resolveColor itself and only accepts tokens/hex. Passing an
+     * already-resolved var() would be rejected and fall back to accent.
+     */
+    function rawColorFor(slots, fraction) {
+      var f = fraction === null || fraction === undefined ? 1 : clamp01(fraction);
+      var raw = null;
+      if (typeof CORE.slotColor === 'function') {
+        try { raw = CORE.slotColor(slots, f); } catch (e) { raw = null; }
+      }
+      if (raw === null || raw === undefined) raw = slots[bandOf(f)];
+      raw = str(raw);
+      return raw || 'accent';
+    }
+
+    /** Resolved CSS colour (var(--ui-*)) for the band covering `fraction`. */
+    function colorCssFor(slots, fraction) {
+      return resolve(rawColorFor(slots, fraction));
+    }
+
+    /**
+     * Raw colour to hand to ringSvg for a live model. The host already resolves
+     * the band slot into `model.color` (a token name or hex); fall back to
+     * computing it from settings only when the host did not supply one.
+     */
+    function modelColor(model, fraction) {
+      var raw = str(model && model.color);
+      if (raw) return raw;
+      var src = model && model.settings ? model.settings : model;
+      return rawColorFor(slotsOf(src), fraction);
+    }
+
+    /**
+     * Defence in depth for markup that goes through dangerouslySetInnerHTML:
+     * CORE.ringSvg already validates colour/geometry, and we refuse anything that
+     * looks like script or an inline event handler.
+     */
+    function safeSvg(markup) {
+      if (typeof markup !== 'string' || !markup) return '';
+      if (/<\s*script/i.test(markup)) return '';
+      if (/\son[a-z]+\s*=/i.test(markup)) return '';
+      if (/javascript:/i.test(markup)) return '';
+      return markup;
+    }
+
+    function ringMarkup(size, stroke, fraction, color, animate) {
+      if (typeof CORE.ringSvg !== 'function') return '';
+      try {
+        var out = CORE.ringSvg({
+          size: size,
+          stroke: stroke,
+          fraction: fraction === null || fraction === undefined ? null : clamp01(fraction),
+          color: color,
+          animate: animate !== false
+        });
+        return safeSvg(out);
+      } catch (e) {
+        return '';
+      }
+    }
+
+    /* --------------------------------------------------------------- style atoms */
+
+    function switchTrack(on) {
+      return {
+        position: 'relative',
+        width: '34px',
+        height: '20px',
+        flex: '0 0 auto',
+        padding: 0,
+        borderRadius: '999px',
+        border: '1px solid var(--ui-stroke-secondary)',
+        background: on ? 'var(--ui-accent)' : 'var(--ui-bg-elevated)',
+        cursor: 'pointer',
+        transition: 'background 120ms linear'
+      };
+    }
+
+    function switchKnob(on) {
+      return {
+        position: 'absolute',
+        top: '2px',
+        left: on ? '16px' : '2px',
+        width: '14px',
+        height: '14px',
+        borderRadius: '999px',
+        background: on ? 'var(--ui-bg-elevated)' : 'var(--ui-text-tertiary)',
+        transition: 'left 120ms ease'
+      };
+    }
+
+    function buttonStyle(active) {
+      return {
+        appearance: 'none',
+        font: 'inherit',
+        fontSize: '12px',
+        padding: '5px 10px',
+        borderRadius: '7px',
+        border: '1px solid ' + (active ? 'var(--ui-accent)' : 'var(--ui-stroke-secondary)'),
+        background: active ? 'var(--ui-bg-elevated)' : 'transparent',
+        color: active ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)',
+        cursor: 'pointer',
+        whiteSpace: 'nowrap'
+      };
+    }
+
+    /* ------------------------------------------------------------------ Settings */
+
+    function SettingsPage(props) {
+      var settings = (props && props.settings) || {};
+      var setSettings = props && props.setSettings;
+      var slots = slotsOf(settings);
+      var names = presetNames();
+      var currentPreset = str(settings.preset) || str(CORE.DEFAULT_PRESET) || 'four';
+
+      function commit(next) {
+        if (typeof setSettings === 'function') setSettings(next);
+      }
+
+      function patch(extra) {
+        var next = {};
+        var k;
+        for (k in settings) {
+          if (Object.prototype.hasOwnProperty.call(settings, k)) next[k] = settings[k];
+        }
+        for (k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) next[k] = extra[k];
+        }
+        commit(next);
+      }
+
+      function applyPreset(name) {
+        var p = presets()[name];
+        var raw = p && Array.isArray(p.slots) ? p.slots : tokens();
+        var nextSlots = [0, 1, 2, 3].map(function (i) {
+          var v = str(raw[i]);
+          return v || str(tokens()[i % tokens().length]) || 'accent';
+        });
+        patch({ preset: name, slots: nextSlots });
+      }
+
+      function setSlot(index, value) {
+        var nextSlots = slots.slice();
+        nextSlots[index] = str(value) || 'accent';
+        patch({ slots: nextSlots });
+      }
+
+      /* ---- switches ---- */
+      function switchRow(id, label, hint) {
+        var on = settings[id] !== false;
+        return jsx('div', {
+          key: id,
+          'data-wt-row': id,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            minWidth: 0
+          },
+          children: [
+            jsx('div', {
+              key: 'label',
+              style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 },
+              children: [
+                jsx('span', {
+                  key: 't',
+                  style: { fontSize: '13px', color: 'var(--ui-text-primary)' },
+                  children: label
+                }),
+                hint
+                  ? jsx('span', {
+                    key: 'h',
+                    style: { fontSize: '11px', color: 'var(--ui-text-tertiary)' },
+                    children: hint
+                  })
+                  : null
+              ]
+            }),
+            jsx('button', {
+              key: 'switch',
+              type: 'button',
+              role: 'switch',
+              'aria-checked': !!on,
+              'aria-label': label,
+              'data-wt-switch': id,
+              onClick: function () {
+                var p = {};
+                p[id] = !on;
+                patch(p);
+              },
+              style: switchTrack(on),
+              children: jsx('span', { key: 'knob', style: switchKnob(on) })
+            })
+          ]
+        });
+      }
+
+      /* ---- preset row ---- */
+      var presetButtons = names.map(function (name) {
+        var p = presets()[name] || {};
+        var label = str(p.label) || (name.charAt(0).toUpperCase() + name.slice(1));
+        var active = name === currentPreset;
+        return jsx('button', {
+          key: 'preset-' + name,
+          type: 'button',
+          'data-wt-preset': name,
+          'aria-pressed': !!active,
+          onClick: function () { applyPreset(name); },
+          style: buttonStyle(active),
+          children: label
+        });
+      });
+
+      /* ---- four colour slots ---- */
+      var slotRows = [0, 1, 2, 3].map(function (i) {
+        var value = slots[i];
+        var isHex = HEX_RE.test(value);
+        var isToken = tokens().indexOf(value) !== -1;
+        // Unknown/custom values are never echoed back into props — only a known
+        // token or a validated hex renders. The select shows "custom" instead.
+        var isCustom = !isHex && !isToken;
+        var options = tokens().map(function (t) {
+          return jsx('option', { key: 'o-' + t, value: t, children: t });
+        });
+        if (isHex || isCustom) {
+          options = [jsx('option', { key: 'o-custom', value: '', children: 'custom' })].concat(options);
+        }
+        return jsx('div', {
+          key: 'slot-' + i,
+          'data-wt-slot': i,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            minWidth: 0
+          },
+          children: [
+            jsx('span', {
+              key: 'band',
+              style: {
+                flex: '0 0 66px',
+                width: '66px',
+                fontFamily: MONO,
+                fontSize: '11px',
+                color: 'var(--ui-text-secondary)'
+              },
+              children: BAND_LABELS[i]
+            }),
+            jsx('span', {
+              key: 'swatch',
+              'aria-hidden': true,
+              style: {
+                flex: '0 0 auto',
+                width: '12px',
+                height: '12px',
+                borderRadius: '999px',
+                border: '1px solid var(--ui-stroke-secondary)',
+                background: resolve(value)
+              }
+            }),
+            jsx('select', {
+              key: 'select',
+              'data-wt-token': i,
+              'aria-label': 'Slot ' + (i + 1) + ' token (' + BAND_LABELS[i] + ')',
+              value: isToken ? value : '',
+              onChange: function (ev) {
+                var next = ev && ev.target ? ev.target.value : '';
+                setSlot(i, next || PLACEHOLDER_HEX);
+              },
+              style: {
+                flex: '1 1 auto',
+                minWidth: 0,
+                font: 'inherit',
+                fontSize: '12px',
+                padding: '3px 4px',
+                borderRadius: '6px',
+                border: '1px solid var(--ui-stroke-secondary)',
+                background: 'var(--ui-bg-elevated)',
+                color: 'var(--ui-text-primary)'
+              },
+              children: options
+            }),
+            jsx('input', {
+              key: 'hex',
+              type: 'color',
+              'data-wt-hex': i,
+              'aria-label': 'Slot ' + (i + 1) + ' custom hex (' + BAND_LABELS[i] + ')',
+              value: isHex ? value.toLowerCase() : PLACEHOLDER_HEX,
+              onChange: function (ev) {
+                var next = ev && ev.target ? ev.target.value : '';
+                setSlot(i, HEX_RE.test(str(next)) ? str(next).toLowerCase() : PLACEHOLDER_HEX);
+              },
+              style: {
+                flex: '0 0 auto',
+                width: '26px',
+                height: '22px',
+                padding: 0,
+                border: '1px solid var(--ui-stroke-secondary)',
+                borderRadius: '6px',
+                background: 'transparent',
+                cursor: 'pointer'
+              }
+            })
+          ]
+        });
+      });
+
+      /* ---- live preview ---- */
+      var previewFraction = 0.62;
+      var previewSvg = ringMarkup(48, 6, previewFraction, rawColorFor(slots, previewFraction), false);
+
+      // The host wires its fake-wait trigger as a `preview` prop; the contract's
+      // settings.onTest is honoured too so either wiring works.
+      function runTest() {
+        var sources = [
+          props && props.preview,
+          props && props.onTest,
+          settings && settings.onTest
+        ];
+        for (var k = 0; k < sources.length; k += 1) {
+          if (typeof sources[k] === 'function') { sources[k](30); return; }
+        }
+      }
+
+      return jsx('div', {
+        'data-wt-settings': 'wait-timer',
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '14px',
+          padding: '2px 0',
+          font: 'inherit',
+          fontSize: '13px',
+          color: 'var(--ui-text-primary)'
+        },
+        children: [
+          jsx('div', {
+            key: 'switches',
+            style: { display: 'flex', flexDirection: 'column', gap: '10px' },
+            children: [
+              switchRow('chatChip', 'Chat chip', 'Countdown chip above the composer'),
+              switchRow('sendRing', 'Ring around send', 'Depleting ring drawn on the send button')
+            ]
+          }),
+          jsx('div', {
+            key: 'presets',
+            style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+            children: [
+              jsx('span', {
+                key: 'h',
+                style: { fontSize: '11px', color: 'var(--ui-text-tertiary)' },
+                children: 'Preset'
+              }),
+              jsx('div', {
+                key: 'row',
+                role: 'group',
+                'aria-label': 'Preset',
+                style: { display: 'flex', flexWrap: 'wrap', gap: '6px' },
+                children: presetButtons
+              })
+            ]
+          }),
+          jsx('div', {
+            key: 'slots',
+            style: { display: 'flex', flexDirection: 'column', gap: '8px' },
+            children: [
+              jsx('span', {
+                key: 'h',
+                style: { fontSize: '11px', color: 'var(--ui-text-tertiary)' },
+                children: 'Band colours (remaining time)'
+              })
+            ].concat(slotRows)
+          }),
+          jsx('div', {
+            key: 'preview',
+            'data-wt-preview': true,
+            style: { display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 },
+            children: [
+              jsx('span', {
+                key: 'ring',
+                'data-wt-ring': true,
+                'aria-hidden': true,
+                style: { flex: '0 0 auto', width: '48px', height: '48px', display: 'inline-block' },
+                dangerouslySetInnerHTML: { __html: previewSvg }
+              }),
+              jsx('span', {
+                key: 'cap',
+                style: { fontSize: '11px', color: 'var(--ui-text-secondary)', minWidth: 0 },
+                children: 'Preview — 62% remaining'
+              }),
+              jsx('span', {
+                key: 'capswatch',
+                'aria-hidden': true,
+                style: {
+                  flex: '0 0 auto',
+                  width: '9px',
+                  height: '9px',
+                  borderRadius: '999px',
+                  background: colorCssFor(slots, previewFraction)
+                }
+              })
+            ]
+          }),
+          jsx('button', {
+            key: 'test',
+            type: 'button',
+            'data-wt-test': '30s',
+            onClick: function () { runTest(); },
+            style: buttonStyle(false),
+            children: 'Test 30s wait'
+          })
+        ]
+      });
+    }
+
+    /* ---------------------------------------------------------------- Chat chip */
+
+    function chipInfo(model) {
+      var info = { title: '', detail: '', time: '', fraction: null, tone: 'ok' };
+      var fromCore = null;
+      if (typeof CORE.chipText === 'function' && model && model.wait) {
+        try { fromCore = CORE.chipText(model.wait, Date.now()); } catch (e) { fromCore = null; }
+      }
+      info.title = str(model && model.title !== undefined ? model.title : (fromCore && fromCore.title)) || 'Waiting on you';
+      info.detail = str(model && model.detail !== undefined ? model.detail : (fromCore && fromCore.detail));
+      info.time = str(model && model.time !== undefined ? model.time : (fromCore && fromCore.time));
+      var f = model && model.fraction !== undefined ? model.fraction : (fromCore ? fromCore.fraction : null);
+      info.fraction = isNum(f) ? clamp01(f) : null;
+      info.tone = str(model && model.tone ? model.tone : (fromCore && fromCore.tone)) || 'ok';
+      return info;
+    }
+
+    function toneColor(tone) {
+      if (tone === 'danger') return 'var(--ui-red)';
+      if (tone === 'warn') return 'var(--ui-yellow)';
+      return 'var(--ui-green)';
+    }
+
+    function ChatChip(props) {
+      var model = (props && props.model) || null;
+      if (!model) return null;
+
+      var info = chipInfo(model);
+      var svg = ringMarkup(
+        18,
+        2,
+        info.fraction,
+        modelColor(model, info.fraction === null ? 1 : info.fraction),
+        info.fraction === null
+      );
+
+      var children = [
+        jsx('span', {
+          key: 'tone',
+          'data-wt-tone': info.tone,
+          'aria-hidden': true,
+          style: {
+            flex: '0 0 auto',
+            width: '7px',
+            height: '7px',
+            borderRadius: '999px',
+            background: toneColor(info.tone)
+          }
+        }),
+        jsx('span', {
+          key: 'title',
+          style: {
+            flex: '0 0 auto',
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+            color: 'var(--ui-text-primary)'
+          },
+          children: info.title
+        })
+      ];
+
+      if (info.detail) {
+        children.push(jsx('span', {
+          key: 'detail',
+          'data-wt-detail': true,
+          title: info.detail,
+          style: {
+            flex: '1 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            color: 'var(--ui-text-secondary)'
+          },
+          children: info.detail
+        }));
+      } else {
+        children.push(jsx('span', { key: 'spacer', style: { flex: '1 1 auto', minWidth: 0 } }));
+      }
+
+      children.push(jsx('span', {
+        key: 'time',
+        'data-wt-time': true,
+        style: {
+          flex: '0 0 auto',
+          fontFamily: MONO,
+          fontVariantNumeric: 'tabular-nums',
+          whiteSpace: 'nowrap',
+          color: 'var(--ui-text-secondary)'
+        },
+        children: info.time
+      }));
+
+      children.push(jsx('span', {
+        key: 'ring',
+        'data-wt-ring': true,
+        'aria-hidden': true,
+        style: { flex: '0 0 auto', width: '18px', height: '18px', display: 'inline-block' },
+        dangerouslySetInnerHTML: { __html: svg }
+      }));
+
+      children.push(jsx('button', {
+        key: 'dismiss',
+        type: 'button',
+        'data-wt-dismiss': true,
+        'aria-label': 'Dismiss wait',
+        title: 'Dismiss',
+        onClick: function (ev) {
+          if (typeof model.onDismiss === 'function') model.onDismiss(ev);
+        },
+        style: {
+          flex: '0 0 auto',
+          padding: '0 2px',
+          border: 'none',
+          background: 'transparent',
+          color: 'var(--ui-text-tertiary)',
+          font: 'inherit',
+          fontSize: '13px',
+          lineHeight: 1,
+          cursor: 'pointer'
+        },
+        children: '\u00d7'
+      }));
+
+      return jsx('div', {
+        'data-wt-chip': 'wait-timer',
+        role: 'status',
+        'aria-live': 'polite',
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '7px',
+          minWidth: 0,
+          maxWidth: '100%',
+          boxSizing: 'border-box',
+          margin: '4px 0',
+          padding: '4px 8px',
+          borderRadius: '8px',
+          border: '1px solid var(--ui-stroke-secondary)',
+          background: 'var(--ui-bg-elevated)',
+          color: 'var(--ui-text-primary)',
+          font: 'inherit',
+          fontSize: '11.5px',
+          lineHeight: '1.25',
+          overflow: 'hidden'
+        },
+        children: children
+      });
+    }
+
+    /* ---------------------------------------------------------------- Send ring */
+
+    function SendRing(props) {
+      var model = (props && props.model) || null;
+      var anchorRef = useRef(null);
+      var overlayRef = useRef(null);
+      var liveRef = useRef(null);
+
+      // Kept current on every render so the rAF loop never needs to re-subscribe.
+      var fraction = model && isNum(model.fraction) ? clamp01(model.fraction) : null;
+      liveRef.current = {
+        fraction: fraction,
+        color: modelColor(model, fraction === null ? 1 : fraction),
+        animate: fraction === null
+      };
+
+      var active = !!model && typeof document !== 'undefined';
+
+      useEffect(function () {
+        if (!active) return undefined;
+        if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return undefined;
+
+        var alive = true;
+        var raf = 0;
+        var last = 0;
+        var ro = null;
+        var anchor = anchorRef.current;
+
+        function findButton() {
+          var a = anchorRef.current;
+          if (!a || !a.parentElement) return null;
+          var btn = null;
+          try {
+            btn = a.parentElement.querySelector('button[type="submit"]');
+          } catch (e) {
+            btn = null;
+          }
+          return btn || null;
+        }
+
+        function hide() {
+          var o = overlayRef.current;
+          if (!o) return;
+          o.style.opacity = '0';
+          o.style.width = '0px';
+          o.style.height = '0px';
+          if (o.innerHTML) o.innerHTML = '';
+        }
+
+        function paint(btn) {
+          var o = overlayRef.current;
+          if (!o) return;
+          var rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+          if (!rect || (!rect.width && !rect.height)) { hide(); return; }
+          var live = liveRef.current || { fraction: null, color: 'var(--ui-accent)', animate: true };
+          var size = Math.max(8, Math.round(rect.height) + 6);
+          var svg = ringMarkup(size, 3, live.fraction, live.color, live.animate);
+          if (!svg) { hide(); return; }
+          // Safe: `svg` comes from CORE.ringSvg, which validates colour/geometry via
+          // resolveColor, and safeSvg() additionally refuses <script>/on*/javascript:.
+          if (o.innerHTML !== svg) o.innerHTML = svg;
+          var left = rect.left + rect.width / 2 - size / 2;
+          var top = rect.top + rect.height / 2 - size / 2;
+          o.style.transform = 'translate(' + Math.round(left) + 'px,' + Math.round(top) + 'px)';
+          o.style.width = size + 'px';
+          o.style.height = size + 'px';
+          o.style.opacity = '1';
+        }
+
+        // ~10fps: rAF ticks at display speed, but we only measure/paint every 100ms.
+        function tick(ts) {
+          if (!alive) return;
+          raf = window.requestAnimationFrame(tick);
+          if (last && ts - last < 100) return;
+          last = ts;
+          var btn = findButton();
+          if (!btn) { hide(); return; }
+          paint(btn);
+        }
+
+        function invalidate() { last = 0; }
+
+        if (anchor && typeof window.ResizeObserver === 'function') {
+          try {
+            ro = new window.ResizeObserver(invalidate);
+            ro.observe(anchor);
+          } catch (e) { ro = null; }
+        }
+        window.addEventListener('resize', invalidate);
+        window.addEventListener('scroll', invalidate, true);
+        raf = window.requestAnimationFrame(tick);
+
+        return function cleanup() {
+          alive = false;
+          if (raf) window.cancelAnimationFrame(raf);
+          if (ro && typeof ro.disconnect === 'function') ro.disconnect();
+          window.removeEventListener('resize', invalidate);
+          window.removeEventListener('scroll', invalidate, true);
+          var o = overlayRef.current;
+          if (o) {
+            o.innerHTML = '';
+            o.style.opacity = '0';
+          }
+        };
+      }, [active]);
+
+      if (!model) return null;
+      if (typeof document === 'undefined') return null;
+
+      return jsx('span', {
+        ref: anchorRef,
+        'data-wt-anchor': 'wait-timer',
+        'aria-hidden': true,
+        style: {
+          display: 'inline-block',
+          flex: '0 0 auto',
+          width: 0,
+          height: 0,
+          margin: 0,
+          padding: 0,
+          border: 0,
+          overflow: 'visible',
+          pointerEvents: 'none'
+        },
+        children: jsx('span', {
+          key: 'overlay',
+          ref: overlayRef,
+          'data-wt-ring-overlay': true,
+          'aria-hidden': true,
+          style: {
+            position: 'fixed',
+            left: 0,
+            top: 0,
+            width: '0px',
+            height: '0px',
+            opacity: 0,
+            pointerEvents: 'none',
+            zIndex: 4,
+            willChange: 'transform'
+          }
+        })
+      });
+    }
+
+    /* ------------------------------------------------------------------- STYLE */
+
+    var CSS = [
+      // Indeterminate march. CORE.ringSvg also emits its own inline
+      // `@keyframes wt-ring-march` for the SVG; this mounted copy is the shared
+      // fallback the host relies on (and the name the contract pins).
+      '@keyframes wt-march{',
+      '  0%{stroke-dashoffset:0}',
+      '  100%{stroke-dashoffset:-72}',
+      '}',
+      '[data-wt-ring] svg,',
+      '[data-wt-ring-overlay] svg{display:block;overflow:visible}',
+      '[data-wt-ring] circle,',
+      '[data-wt-ring-overlay] circle{transition: stroke 600ms ease}',
+      '[data-wt-chip] [data-wt-dismiss]:hover{color:var(--ui-text-primary)}',
+      '@media (prefers-reduced-motion: reduce){',
+      '  [data-wt-ring] circle,',
+      '  [data-wt-ring-overlay] circle{transition:none!important}',
+      '  .wt-ring-march{animation:none!important}',
+      '}'
+    ].join('\n');
+
+    function STYLE() {
+      return jsx('style', {
+        'data-wt-style': 'wait-timer',
+        dangerouslySetInnerHTML: { __html: CSS }
+      });
+    }
+
+    return {
+      SettingsPage: SettingsPage,
+      ChatChip: ChatChip,
+      SendRing: SendRing,
+      STYLE: STYLE
+    };
+  }
+
+  return {
+    create: create,
+    BAND_LABELS: BAND_LABELS
+  };
+})();
+
+export default WT_UI;

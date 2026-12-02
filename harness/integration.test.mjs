@@ -1,0 +1,446 @@
+// Integration test for WT_HOST: build the bundle, load it through the stub loader,
+// then drive register(ctx) with a mock ctx/host and a fake clock.
+//
+//   node build.mjs && node --test harness/integration.test.mjs
+//
+// When src/core.js and src/ui.js are absent (peer agents still working), this test
+// builds a fixture-backed bundle into harness/.build/ and says so, so host wiring is
+// still fully exercised without touching another agent's files.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { register as registerLoader } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = dirname(HERE);
+const REAL_CORE = join(ROOT, 'src', 'core.js');
+const REAL_UI = join(ROOT, 'src', 'ui.js');
+const havePeers = existsSync(REAL_CORE) && existsSync(REAL_UI);
+const bundlePath = havePeers ? join(ROOT, 'dist', 'plugin.js') : join(HERE, '.build', 'plugin.js');
+
+const buildArgs = havePeers ? ['build.mjs'] : ['build.mjs', '--fixtures'];
+execFileSync(process.execPath, buildArgs, { cwd: ROOT, stdio: 'pipe' });
+
+registerLoader('./hooks.mjs', import.meta.url);
+
+const plugin = (await import(pathToFileURL(bundlePath).href)).default;
+
+test('bundle shape and register defaults', async (t) => {
+  t.diagnostic(`bundle: ${bundlePath}${havePeers ? '' : ' (peer src/core.js|src/ui.js absent -> fixtures)'}`);
+  assert.equal(plugin.id, 'wait-timer');
+  assert.equal(plugin.name, 'Wait Timer');
+  assert.equal(typeof plugin.register, 'function');
+
+  const { env, inst } = await startEnv();
+  assert.equal(typeof inst.start, 'function');
+  assert.equal(typeof inst.stop, 'function');
+  assert.equal(typeof inst.__test, 'object', 'host must expose __test for the harness');
+  assert.equal(env.ctx.waitTimer, inst, 'register() should leave the instance on ctx');
+
+  const regs = [...env.registrations.values()];
+  const areaOf = (area) => regs.filter((r) => r.area === area);
+
+  assert.equal(areaOf('composer.top').length, 1, 'one chatChip contribution');
+  assert.equal(areaOf('composer.actions').length, 1, 'one sendRing contribution');
+  assert.equal(env.pages.length, 1, 'one settings page');
+  assert.equal(env.pages[0].id, 'wait-timer');
+  assert.equal(env.pages[0].title, 'Wait Timer');
+
+  // Contract §host.5: two toggle commands plus the 30s preview command.
+  const palette = areaOf('palette');
+  const toggles = palette.filter((r) => /toggle/i.test(r.title || ''));
+  assert.equal(toggles.length, 2, 'two palette toggle commands');
+  assert.equal(palette.filter((r) => /preview/i.test(r.title || '')).length, 1, 'one palette preview command');
+  assert.equal(palette.length, 3, 'palette total = 2 toggles + preview');
+  // PaletteContribution is a DATA row: the palette builds the row from
+  // `data.label` + `data.run` and drops anything without a label.
+  for (const row of palette) {
+    assert.equal(typeof row.data?.label, 'string', 'palette row must carry data.label');
+    assert.equal(typeof row.data?.run, 'function', 'palette row must carry data.run');
+    assert.ok(row.data.label.length > 0, 'palette label must be non-empty');
+  }
+  // The tracked context seam must be the one used, and it must cover all four
+  // control events (request + settled for both clarify and approval).
+  assert.deepEqual(
+    [...env.ctxEventTypes].sort(),
+    ['approval.request', 'approval.settled', 'clarify.request', 'clarify.settled'],
+    'ctx.onEvent registered for every control event'
+  );
+
+  assert.deepEqual(inst.settings(), {
+    enabled: true,
+    chatChip: true,
+    sendRing: true,
+    preset: 'four',
+    slots: ['accent', 'green', 'yellow', 'red'],
+  });
+
+  env.dispose();
+});
+
+test('clarify.request with timeout_s:600 computes a 600s deadline', async () => {
+  const { env, inst, clock } = await startEnv();
+  const before = clock.now();
+  env.emit('clarify.request', {
+    session_id: 'sess-1',
+    payload: {
+      prompt_id: 'p1',
+      kind: 'clarify',
+      question: 'Which environment?',
+      choices: ['dev', 'prod'],
+      timeout_s: 600,
+    },
+  });
+
+  const wait = inst.__test.wait();
+  assert.ok(wait, 'a wait is active');
+  assert.equal(wait.kind, 'clarify');
+  assert.equal(wait.reason, 'Which environment?');
+  assert.equal(wait.startedAt, before);
+  assert.equal(wait.endsAt - wait.startedAt, 600000);
+  assert.equal(wait.source, 'event');
+
+  const model = inst.__test.model();
+  assert.equal(model.fraction, 1, 'ring starts full');
+  assert.equal(model.time, '10:00');
+  // Contract lists titles in kind order clarify|approval|generic.
+  assert.equal(model.title, 'Waiting on you');
+
+  // The 250 ms ticker must recompute from the deadline, not fake a value.
+  await clock.advance(300000);
+  const half = inst.__test.model();
+  assert.ok(Math.abs(half.fraction - 0.5) < 1e-9, 'fraction depletes with the clock');
+  assert.equal(half.time, '5:00');
+  env.dispose();
+});
+
+test('clarify.settled clears the matching prompt', async () => {
+  const { env, inst } = await startEnv();
+  env.emit('clarify.request', { session_id: 'sess-1', payload: { prompt_id: 'p1', question: 'Q', timeout_s: 60 } });
+  assert.ok(inst.__test.wait());
+
+  env.emit('clarify.settled', { session_id: 'sess-1', payload: { prompt_id: 'p1' } });
+  assert.equal(inst.__test.wait(), null, 'settled clears the wait');
+  assert.equal(inst.__test.model(), null);
+  assert.equal(inst.__test.internals().waits, 0);
+  env.dispose();
+});
+
+test('approval.request without timeout_s is a count-up wait', async () => {
+  const { env, inst } = await startEnv();
+  env.emit('approval.request', {
+    session_id: 'sess-1',
+    payload: { prompt_id: 'p2', kind: 'approval', command: 'rm -rf build', description: 'delete build dir' },
+  });
+
+  const wait = inst.__test.wait();
+  assert.ok(wait);
+  assert.equal(wait.kind, 'approval');
+  assert.equal(wait.endsAt, null, 'no deadline');
+  assert.equal(wait.reason, 'rm -rf build');
+
+  const model = inst.__test.model();
+  assert.equal(model.fraction, null, 'indeterminate ring');
+  assert.match(model.time, /^waiting /);
+  assert.equal(model.title, 'Approval needed');
+  env.dispose();
+});
+
+test('toggling chatChip off removes the composer.top contribution', async () => {
+  const { env, inst } = await startEnv();
+  const count = (area) => [...env.registrations.values()].filter((r) => r.area === area).length;
+  assert.equal(count('composer.top'), 1);
+
+  inst.setSettings({ chatChip: false });
+  assert.equal(count('composer.top'), 0, 'contribution removed when toggled off');
+  assert.equal(count('composer.actions'), 1, 'other placement untouched');
+  assert.equal(env.storage.get('settings').chatChip, false, 'settings persisted');
+
+  inst.setSettings({ chatChip: true });
+  assert.equal(count('composer.top'), 1, 're-registered when toggled back');
+
+  inst.setSettings({ enabled: false });
+  assert.equal(count('composer.top'), 0);
+  assert.equal(count('composer.actions'), 0);
+  env.dispose();
+});
+
+test('poll fallback: waiting focused session yields a generic count-up wait', async () => {
+  const { env, inst, clock } = await startEnv();
+  env.setSessions([{ id: 'sess-1', status: 'waiting' }]);
+  await clock.advance(3000);
+
+  const wait = inst.__test.wait();
+  assert.ok(wait, 'poll produced a wait');
+  assert.equal(wait.kind, 'generic');
+  assert.equal(wait.source, 'poll');
+  assert.equal(wait.endsAt, null);
+
+  env.setSessions([{ id: 'sess-1', status: 'idle' }]);
+  await clock.advance(3000);
+  assert.equal(inst.__test.wait(), null, 'generic wait drops when session stops waiting');
+  env.dispose();
+});
+
+test('poll is skipped when a deadline wait is known or no session is focused', async () => {
+  const { env, inst, clock } = await startEnv();
+  env.emit('clarify.request', { session_id: 'sess-1', payload: { prompt_id: 'p1', timeout_s: 600 } });
+  const before = env.requests.length;
+  await clock.advance(3000);
+  assert.equal(env.requests.length, before, 'no active_list request while a deadline is known');
+
+  const second = await startEnv();
+  second.env.setFocused(null);
+  await second.clock.advance(3000);
+  assert.equal(second.env.requests.filter((r) => r.method === 'session.active_list').length, 0, 'no polling without focus');
+
+  env.dispose();
+  second.env.dispose();
+});
+
+test('preview command installs a 30s wait and expiry clears it', async () => {
+  const { env, inst, clock } = await startEnv();
+  const preview = [...env.registrations.values()].find((r) => /preview/i.test(r.title || ''));
+  assert.ok(preview && typeof preview.data?.run === 'function');
+  preview.data.run();
+
+  const wait = inst.__test.wait();
+  assert.ok(wait);
+  assert.equal(wait.endsAt - wait.startedAt, 30000);
+
+  await clock.advance(30000);
+  assert.equal(inst.__test.wait(), null, 'preview expires on its own');
+  env.dispose();
+});
+
+test('registered render functions produce component elements', async () => {
+  const { env, inst } = await startEnv();
+  const regs = [...env.registrations.values()];
+  const chip = regs.find((r) => r.area === 'composer.top');
+  const ring = regs.find((r) => r.area === 'composer.actions');
+
+  // render() mounts a component that subscribes to the store, so the tick is
+  // visible. Calling the wrapper's function (as React would) yields the view.
+  const view = (reg) => {
+    const el = reg.render();
+    assert.ok(el && typeof el.type === 'function', 'render returns a subscribing component');
+    return el.type();
+  };
+
+  assert.equal(view(chip), null, 'nothing to render before a wait exists');
+  assert.equal(view(ring), null);
+
+  env.emit('clarify.request', { session_id: 'sess-1', payload: { prompt_id: 'p9', question: 'Q', timeout_s: 30 } });
+  const chipEl = view(chip);
+  const ringEl = view(ring);
+  assert.ok(chipEl && chipEl.props && chipEl.props.model, 'chip renders the UI component with a model');
+  assert.ok(ringEl && ringEl.props && ringEl.props.model, 'ring renders the UI component with a model');
+  assert.equal(chipEl.props.model.kind, 'clarify');
+
+  const pageEl = view(env.pages[0]);
+  assert.ok(pageEl && pageEl.props && pageEl.props.settings, 'settings page renders with settings');
+  assert.equal(pageEl.props.settings.chatChip, true);
+
+  env.emit('clarify.settled', { payload: { prompt_id: 'p9' } });
+  assert.equal(view(chip), null, 'chip goes away with the wait');
+  env.dispose();
+});
+
+// ---- harness plumbing -------------------------------------------------------
+
+// The plugin reads Date.now() and setInterval() by design; point both at the
+// active fake clock for the duration of the test file so intervals and
+// timestamps share one timeline (and no real timers keep the process alive).
+const realDateNow = Date.now;
+let activeClock = null;
+Date.now = () => (activeClock ? activeClock.now() : realDateNow());
+
+function makeClock(start = 1700000000000) {
+  let now = start;
+  let seq = 0;
+  const jobs = new Map();
+  return {
+    now: () => now,
+    setInterval(fn, ms) {
+      const id = ++seq;
+      const span = Math.max(1, Math.floor(Number(ms) || 1));
+      jobs.set(id, { fn, ms: span, next: now + span, repeat: true });
+      return id;
+    },
+    setTimeout(fn, ms) {
+      const id = ++seq;
+      const span = Math.max(0, Math.floor(Number(ms) || 0));
+      jobs.set(id, { fn, ms: span, next: now + span, repeat: false });
+      return id;
+    },
+    clearInterval(id) {
+      jobs.delete(id);
+    },
+    clearTimeout(id) {
+      jobs.delete(id);
+    },
+    size() {
+      return jobs.size;
+    },
+    install() {
+      globalThis.setInterval = (fn, ms) => this.setInterval(fn, ms);
+      globalThis.clearInterval = (id) => this.clearInterval(id);
+    },
+    async advance(ms) {
+      const target = now + Math.max(0, Math.floor(Number(ms) || 0));
+      for (;;) {
+        let pick = null;
+        for (const [id, job] of jobs) {
+          if (job.next <= target && (!pick || job.next < pick.job.next)) pick = { id, job };
+        }
+        if (!pick) break;
+        now = pick.job.next;
+        if (pick.job.repeat) pick.job.next = now + pick.job.ms;
+        else jobs.delete(pick.id);
+        pick.job.fn();
+        await Promise.resolve();
+        await new Promise((r) => setImmediate(r));
+      }
+      now = target;
+      await Promise.resolve();
+      await new Promise((r) => setImmediate(r));
+    },
+  };
+}
+
+function makeEnv(clock) {
+  let focused = 'sess-1';
+  let sessions = [{ id: 'sess-1', status: 'idle' }];
+  const registrations = new Map();
+  const pages = [];
+  const disposers = [];
+  const storage = new Map();
+  const listeners = new Map();
+  const ctxEventTypes = new Set();
+  const requests = [];
+  let seq = 0;
+
+  const ctx = {
+    storage: {
+      get: (key, fallback) => (storage.has(key) ? storage.get(key) : fallback),
+      set: (key, value) => {
+        storage.set(key, value);
+      },
+    },
+    register(cfg) {
+      const id = cfg.id || 'anon-' + ++seq;
+      registrations.set(id, cfg);
+      return () => {
+        registrations.delete(id);
+      };
+    },
+    registerSettingsPage(cfg) {
+      pages.push(cfg);
+      return () => {
+        const i = pages.indexOf(cfg);
+        if (i >= 0) pages.splice(i, 1);
+      };
+    },
+    unregister(id) {
+      registrations.delete(id);
+    },
+    onDispose(fn) {
+      disposers.push(fn);
+    },
+    // The real PluginContext seam. Share `listeners` with the host stub so
+    // emit() reaches whichever door the plugin picked, and record that the
+    // tracked door was the one used.
+    onEvent(type, fn) {
+      ctxEventTypes.add(type);
+      const arr = listeners.get(type) || [];
+      arr.push(fn);
+      listeners.set(type, arr);
+      return () => {
+        const list = listeners.get(type) || [];
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      };
+    },
+    // Scoped timers return a disposer, not an id.
+    setInterval(fn, ms) {
+      const handle = globalThis.setInterval(fn, ms);
+      return () => globalThis.clearInterval(handle);
+    },
+  };
+
+  const host = {
+    state: { focusedSessionId: { get: () => focused } },
+    onEvent(type, fn) {
+      const arr = listeners.get(type) || [];
+      arr.push(fn);
+      listeners.set(type, arr);
+      return () => {
+        const list = listeners.get(type) || [];
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      };
+    },
+    request(method, params) {
+      requests.push({ method, params });
+      if (method === 'session.active_list') return Promise.resolve({ sessions: sessions.map((s) => ({ ...s })) });
+      return Promise.resolve({});
+    },
+  };
+
+  // The bundle imports the SDK `host`, not ctx.host. Point that door at this
+  // mock so the plugin's RPC and focused-session reads hit the test's data.
+  Object.defineProperty(globalThis, '__wtFocused', {
+    configurable: true,
+    get: () => focused,
+  });
+  globalThis.__wtRequest = (method, params) => host.request(method, params);
+
+  const env = {
+    ctx,
+    host,
+    clock,
+    registrations,
+    pages,
+    storage,
+    requests,
+    emit(type, event) {
+      for (const fn of (listeners.get(type) || []).slice()) fn(event);
+    },
+    ctxEventTypes,
+    listenerCount(type) {
+      return (listeners.get(type) || []).length;
+    },
+    setSessions(next) {
+      sessions = next;
+    },
+    setFocused(id) {
+      focused = id;
+    },
+    dispose() {
+      while (disposers.length) {
+        try {
+          disposers.pop()();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      for (const key of Array.from(listeners.keys())) listeners.set(key, []);
+    },
+  };
+
+  return env;
+}
+
+async function startEnv() {
+  const clock = makeClock();
+  activeClock = clock;
+  clock.install();
+  const env = makeEnv(clock);
+  env.ctx.host = env.host;
+  const inst = plugin.register(env.ctx);
+  return { env, inst, clock };
+}

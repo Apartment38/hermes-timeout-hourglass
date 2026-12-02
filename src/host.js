@@ -1,0 +1,685 @@
+// WT_HOST — ctx wiring for the Wait Timer desktop plugin.
+// Event/poll state machine, contributions, settings page, palette commands.
+// Pure of imports: every dependency arrives through deps so the same file can
+// run under the test harness and inside the concatenated bundle.
+
+const WT_HOST = (() => {
+  const DEFAULT_SETTINGS = {
+    enabled: true,
+    chatChip: true,
+    sendRing: true,
+    preset: 'four',
+    slots: ['accent', 'green', 'yellow', 'red'],
+  };
+
+  const SETTLE_TYPES = { 'clarify.request': 'clarify', 'approval.request': 'approval' };
+  const EVENT_TYPES = ['clarify.request', 'approval.request', 'clarify.settled', 'approval.settled'];
+  const POLL_MS = 3000;
+  const TICK_MS = 250;
+  const PREVIEW_MS = 30000;
+
+  function isFn(v) {
+    return typeof v === 'function';
+  }
+
+  function nowDefault() {
+    return Date.now();
+  }
+
+  function makeFallbackAtom(initial) {
+    let value = initial;
+    const subs = new Set();
+    return {
+      get: () => value,
+      set: (next) => {
+        value = next;
+        subs.forEach((fn) => {
+          try {
+            fn(value);
+          } catch (err) {
+            /* subscriber errors must not break the timer */
+          }
+        });
+      },
+      subscribe: (fn) => {
+        subs.add(fn);
+        return () => subs.delete(fn);
+      },
+    };
+  }
+
+  function cloneSettings(input) {
+    const base = input && typeof input === 'object' ? input : {};
+    return {
+      enabled: base.enabled !== false,
+      chatChip: base.chatChip !== false,
+      sendRing: base.sendRing !== false,
+      preset: typeof base.preset === 'string' ? base.preset : DEFAULT_SETTINGS.preset,
+      slots: Array.isArray(base.slots) && base.slots.length === 4
+        ? base.slots.slice(0, 4)
+        : DEFAULT_SETTINGS.slots.slice(),
+    };
+  }
+
+  function create(ctx, deps) {
+    const d = deps || {};
+    const core = d.CORE || {};
+    const ui = d.UI || {};
+    const host = d.host || {};
+    const areaNames = d.areas || {};
+    const AREA_TOP = areaNames.composerTop || 'composer.top';
+    const AREA_ACTIONS = areaNames.composerActions || 'composer.actions';
+    const AREA_PALETTE = areaNames.palette || 'palette';
+
+    const jsx = isFn(d.jsx) ? d.jsx : (type, props) => ({ type, props: props || {} });
+    const atom = isFn(d.atom) ? d.atom : makeFallbackAtom;
+    const useValue = isFn(d.useValue) ? d.useValue : (a) => (a && isFn(a.get) ? a.get() : undefined);
+    const now = isFn(d.now) ? d.now : nowDefault;
+    const timers = d.timers || {};
+    // Prefer the context's scoped timers: they are cleared on unload/reload, so a
+    // poller can never outlive the plugin. Each returns a disposer, not an id.
+    const ctxInterval = isFn(ctx && ctx.setInterval) ? ctx.setInterval : null;
+    const every = isFn(timers.setInterval)
+      ? timers.setInterval
+      : ctxInterval
+        ? (fn, ms) => ctxInterval(fn, ms)
+        : (fn, ms) => setInterval(fn, ms);
+    const clearEvery = isFn(timers.clearInterval)
+      ? timers.clearInterval
+      : ctxInterval
+        ? (handle) => { if (isFn(handle)) handle(); }
+        : (id) => clearInterval(id);
+
+    let started = false;
+    let disposed = false;
+    let seq = 0;
+    let lastFocused = null;
+    let ticker = null;
+    let poller = null;
+    let generic = null;
+    let preview = null;
+    const waits = new Map();
+    const eventOffs = [];
+    const mounts = new Map();
+    let settingsPageDisposer = null;
+
+    function storedSettings() {
+      try {
+        if (ctx && ctx.storage && isFn(ctx.storage.get)) {
+          const raw = ctx.storage.get('settings', DEFAULT_SETTINGS);
+          if (raw && typeof raw === 'object') return cloneSettings(raw);
+        }
+      } catch (err) {
+        /* fall through to defaults */
+      }
+      return cloneSettings(DEFAULT_SETTINGS);
+    }
+
+    const store = atom({ wait: null, model: null, settings: storedSettings() });
+
+    function readState() {
+      return store.get() || { wait: null, model: null, settings: cloneSettings(DEFAULT_SETTINGS) };
+    }
+
+    function focusedId() {
+      try {
+        const src = (host && host.state && host.state.focusedSessionId) || null;
+        if (src && isFn(src.get)) {
+          const v = src.get();
+          return v == null || v === '' ? null : String(v);
+        }
+      } catch (err) {
+        /* no focus information available */
+      }
+      return null;
+    }
+
+    function persistSettings(next) {
+      try {
+        if (ctx && ctx.storage && isFn(ctx.storage.set)) ctx.storage.set('settings', next);
+      } catch (err) {
+        /* storage is best effort */
+      }
+    }
+
+    function presetSlots(name) {
+      const presets = core.PRESETS || {};
+      const entry = presets[name];
+      if (entry && Array.isArray(entry.slots) && entry.slots.length === 4) return entry.slots.slice(0, 4);
+      return null;
+    }
+
+    function normalizeSettings(patch) {
+      const prev = readState().settings || cloneSettings(DEFAULT_SETTINGS);
+      const merged = Object.assign({}, prev, patch || {});
+      const next = cloneSettings(merged);
+      if (patch && patch.preset && !patch.slots) {
+        const fromPreset = presetSlots(next.preset);
+        if (fromPreset) next.slots = fromPreset;
+      }
+      if (core.PRESETS && !core.PRESETS[next.preset]) {
+        next.preset = core.DEFAULT_PRESET || DEFAULT_SETTINGS.preset;
+      }
+      return next;
+    }
+
+    function fallbackFraction(wait, at) {
+      if (wait.endsAt == null) return null;
+      const span = wait.endsAt - wait.startedAt;
+      if (!(span > 0)) return 0;
+      const left = (wait.endsAt - at) / span;
+      return Math.max(0, Math.min(1, left));
+    }
+
+    function fallbackClock(ms) {
+      const total = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      const two = (n) => (n < 10 ? '0' + n : String(n));
+      return h > 0 ? h + ':' + two(m) + ':' + two(s) : m + ':' + two(s);
+    }
+
+    function fallbackChipText(wait, at) {
+      const titles = { clarify: 'Clarify question', approval: 'Approval needed', generic: 'Waiting on you' };
+      const tone = wait.endsAt == null
+        ? 'ok'
+        : fallbackFraction(wait, at) <= 0.25
+          ? 'danger'
+          : fallbackFraction(wait, at) <= 0.5
+            ? 'warn'
+            : 'ok';
+      return {
+        title: titles[wait.kind] || titles.generic,
+        detail: wait.reason || '',
+        time: wait.endsAt != null
+          ? fallbackClock(wait.endsAt - at)
+          : 'waiting ' + fallbackClock(at - wait.startedAt),
+        fraction: fallbackFraction(wait, at),
+        tone,
+      };
+    }
+
+    function buildModel(wait, settings) {
+      if (!wait) return null;
+      const at = now();
+      const fraction = wait.endsAt != null
+        ? (isFn(core.remainingFraction) ? core.remainingFraction(wait.startedAt, wait.endsAt, at) : fallbackFraction(wait, at))
+        : null;
+      const text = isFn(core.chipText) ? core.chipText(wait, at) : fallbackChipText(wait, at);
+      let color = 'accent';
+      if (fraction != null && isFn(core.slotColor)) {
+        try {
+          color = core.slotColor(settings.slots, fraction);
+        } catch (err) {
+          color = 'accent';
+        }
+      }
+      return Object.assign({}, text, {
+        kind: wait.kind,
+        startedAt: wait.startedAt,
+        endsAt: wait.endsAt,
+        reason: wait.reason || '',
+        fraction: fraction == null ? null : fraction,
+        color: color,
+        source: wait.source,
+        onDismiss: dismissCurrent,
+      });
+    }
+
+    function isLive(wait) {
+      if (!wait) return false;
+      if (wait.endsAt == null) return true;
+      return now() < wait.endsAt;
+    }
+
+    function pickActive() {
+      if (preview && isLive(preview)) return preview;
+      const focus = focusedId();
+      let best = null;
+      waits.forEach((w) => {
+        if (focus && w.sessionId && w.sessionId !== focus) return;
+        if (!best || w.startedAt >= best.startedAt) best = w;
+      });
+      if (best) return best;
+      if (generic && (!focus || generic.sessionId === focus)) return generic;
+      return null;
+    }
+
+    function ensureTicker(on) {
+      if (on && !ticker) {
+        ticker = every(onTick, TICK_MS);
+      } else if (!on && ticker != null) {
+        clearEvery(ticker);
+        ticker = null;
+      }
+    }
+
+    function publish() {
+      const focus = focusedId();
+      if (focus !== lastFocused) {
+        lastFocused = focus;
+        if (generic && generic.sessionId !== focus) generic = null;
+        if (preview && preview.sessionId !== focus) preview = null;
+      }
+      if (preview && preview.endsAt != null && now() >= preview.endsAt) preview = null;
+
+      const current = readState();
+      const wait = pickActive();
+      const model = buildModel(wait, current.settings || DEFAULT_SETTINGS);
+      const next = { wait: wait, model: model, settings: current.settings || DEFAULT_SETTINGS };
+      if (current.wait !== next.wait || current.model !== next.model) store.set(next);
+      ensureTicker(!!wait);
+      return next;
+    }
+
+    function onTick() {
+      if (disposed) return;
+      publish();
+    }
+
+    function dismissCurrent() {
+      if (preview) {
+        preview = null;
+        publish();
+        return;
+      }
+      const active = pickActive();
+      if (active && active.source === 'event') waits.delete(active.promptId);
+      else if (active && active.source === 'poll') generic = null;
+      publish();
+    }
+
+    function eventPayload(evt) {
+      const e = evt && typeof evt === 'object' ? evt : {};
+      const payload = e.payload && typeof e.payload === 'object' ? e.payload : e;
+      const sessionId = e.sessionId != null
+        ? e.sessionId
+        : e.session_id != null
+          ? e.session_id
+          : payload.session_id != null
+            ? payload.session_id
+            : payload.sessionId != null
+              ? payload.sessionId
+              : null;
+      return { payload: payload, sessionId: sessionId == null ? null : String(sessionId) };
+    }
+
+    function handleEvent(type, evt) {
+      if (!type) return null;
+      const parsed = eventPayload(evt);
+      const payload = parsed.payload;
+      const sessionId = parsed.sessionId;
+      const promptId = payload.prompt_id != null
+        ? payload.prompt_id
+        : payload.promptId != null
+          ? payload.promptId
+          : null;
+
+      if (EVENT_TYPES.indexOf(type) >= 0 && SETTLE_TYPES[type]) {
+        const startedAt = now();
+        const rawTimeout = payload.timeout_s != null ? payload.timeout_s : payload.timeoutS;
+        const timeout = Number(rawTimeout);
+        const hasDeadline = Number.isFinite(timeout) && timeout > 0;
+        const kind = SETTLE_TYPES[type];
+        const reason = payload.question != null
+          ? String(payload.question)
+          : payload.command != null
+            ? String(payload.command)
+            : payload.description != null
+              ? String(payload.description)
+              : payload.title != null
+                ? String(payload.title)
+                : '';
+        const id = promptId != null ? String(promptId) : '__evt_' + ++seq;
+        waits.set(id, {
+          promptId: id,
+          kind: kind,
+          source: 'event',
+          startedAt: startedAt,
+          endsAt: hasDeadline ? startedAt + Math.round(timeout * 1000) : null,
+          reason: reason,
+          sessionId: sessionId,
+          choices: Array.isArray(payload.choices) ? payload.choices.slice() : null,
+        });
+        if (generic && (!sessionId || generic.sessionId === sessionId)) generic = null;
+      } else if (type === 'clarify.settled' || type === 'approval.settled') {
+        let cleared = false;
+        if (promptId != null) cleared = waits.delete(String(promptId));
+        if (!cleared && sessionId) {
+          Array.from(waits.keys()).forEach((key) => {
+            const w = waits.get(key);
+            if (w && w.sessionId === sessionId) waits.delete(key);
+          });
+        }
+        if (!cleared && promptId == null && !sessionId) waits.clear();
+      }
+      publish();
+      return readState();
+    }
+
+    function bindEvents() {
+      // ctx.onEvent is the tracked seam: the host removes the listener on
+      // unload/reload/disable. host.onEvent is its untracked twin, kept only as
+      // a fallback for older hosts.
+      const on = isFn(ctx && ctx.onEvent) ? ctx.onEvent : isFn(host.onEvent) ? host.onEvent : null;
+      if (!on) return;
+      EVENT_TYPES.forEach((type) => {
+        let off = null;
+        try {
+          off = on(type, (evt) => handleEvent(type, evt));
+        } catch (err) {
+          off = null;
+        }
+        if (isFn(off)) eventOffs.push(off);
+      });
+    }
+
+    function hasFocusedEventWait(focus) {
+      let found = false;
+      waits.forEach((w) => {
+        if (focus && w.sessionId && w.sessionId !== focus) return;
+        found = true;
+      });
+      return found;
+    }
+
+    function pollOnce() {
+      const focus = focusedId();
+      if (!focus) return Promise.resolve(null);
+      const active = pickActive();
+      if (active && active.endsAt != null) return Promise.resolve(null);
+      if (hasFocusedEventWait(focus)) {
+        if (generic && generic.sessionId === focus) {
+          generic = null;
+          publish();
+        }
+        return Promise.resolve(null);
+      }
+      let req = null;
+      try {
+        req = host.request('session.active_list', {});
+      } catch (err) {
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(req)
+        .then((res) => {
+          if (disposed) return null;
+          const sessions = res && Array.isArray(res.sessions) ? res.sessions : [];
+          const row = sessions.filter((s) => s && String(s.id) === focus)[0] || null;
+          const waiting = !!row && row.status === 'waiting';
+          if (waiting) {
+            if (!generic || generic.sessionId !== focus) {
+              generic = {
+                promptId: '__generic__',
+                kind: 'generic',
+                source: 'poll',
+                startedAt: now(),
+                endsAt: null,
+                reason: '',
+                sessionId: focus,
+                choices: null,
+              };
+            }
+          } else if (generic && generic.sessionId === focus) {
+            generic = null;
+          }
+          publish();
+          return readState();
+        })
+        .catch(() => null);
+    }
+
+    function startPoll() {
+      if (poller != null) return;
+      poller = every(() => {
+        if (disposed) return;
+        pollOnce();
+      }, POLL_MS);
+    }
+
+    function unmount(key) {
+      const off = mounts.get(key);
+      if (off) {
+        try {
+          off();
+        } catch (err) {
+          /* disposer errors are non-fatal */
+        }
+        mounts.delete(key);
+      }
+    }
+
+    function contribute(id, cfg) {
+      let res = null;
+      try {
+        res = ctx.register(Object.assign({ id: id }, cfg));
+      } catch (err) {
+        res = null;
+      }
+      if (isFn(res)) return res;
+      return () => {
+        try {
+          if (isFn(ctx.unregister)) ctx.unregister(id);
+          else if (isFn(ctx.remove)) ctx.remove(id);
+        } catch (err) {
+          /* nothing else to release */
+        }
+      };
+    }
+
+    function mount(key, id, cfg) {
+      unmount(key);
+      mounts.set(key, contribute(id, cfg));
+    }
+
+    // A contribution's `render` runs once per area snapshot, so a view that read
+    // the store directly would freeze at first paint. Each surface mounts a
+    // component that subscribes to the store, so the timer actually ticks.
+    function live(view) {
+      const Live = function WaitTimerLive() {
+        return view(useValue(store));
+      };
+      Live.displayName = 'WaitTimerLive';
+      return () => jsx(Live, {});
+    }
+
+    function chipView(s) {
+      if (!s || !s.settings || !s.settings.enabled || !s.settings.chatChip) return null;
+      if (!s.wait || !s.model || !isFn(ui.ChatChip)) return null;
+      return jsx(ui.ChatChip, { model: s.model });
+    }
+
+    function ringView(s) {
+      if (!s || !s.settings || !s.settings.enabled || !s.settings.sendRing) return null;
+      if (!s.wait || !s.model || !isFn(ui.SendRing)) return null;
+      return jsx(ui.SendRing, { model: s.model });
+    }
+
+    function settingsView(s) {
+      if (!isFn(ui.SettingsPage)) return null;
+      return jsx(ui.SettingsPage, {
+        settings: (s && s.settings) || cloneSettings(DEFAULT_SETTINGS),
+        setSettings: setSettings,
+        preview: previewWait,
+        state: s,
+      });
+    }
+
+    function reconcile() {
+      const s = readState().settings || cloneSettings(DEFAULT_SETTINGS);
+      if (!s.enabled || !s.chatChip) unmount('chip');
+      else if (!mounts.has('chip')) {
+        mount('chip', 'wait-timer.chip', {
+          area: AREA_TOP,
+          order: 25,
+          title: 'Wait Timer',
+          data: { placement: 'chatChip' },
+          render: live(chipView),
+        });
+      }
+      if (!s.enabled || !s.sendRing) unmount('ring');
+      else if (!mounts.has('ring')) {
+        mount('ring', 'wait-timer.ring', {
+          area: AREA_ACTIONS,
+          order: 25,
+          title: 'Wait Timer ring',
+          data: { placement: 'sendRing' },
+          render: live(ringView),
+        });
+      }
+    }
+
+    function setSettings(patch) {
+      const next = normalizeSettings(patch);
+      const current = readState();
+      store.set({ wait: current.wait, model: current.model, settings: next });
+      persistSettings(next);
+      reconcile();
+      publish();
+      return next;
+    }
+
+    function toggleFlag(flag) {
+      const s = readState().settings || DEFAULT_SETTINGS;
+      return setSettings({ [flag]: !s[flag] });
+    }
+
+    function previewWait(seconds) {
+      const span = Number(seconds);
+      const ms = Number.isFinite(span) && span > 0 ? span * 1000 : PREVIEW_MS;
+      const at = now();
+      preview = {
+        promptId: '__preview__',
+        kind: 'generic',
+        source: 'preview',
+        startedAt: at,
+        endsAt: at + ms,
+        reason: 'Preview wait',
+        sessionId: focusedId(),
+        choices: null,
+      };
+      publish();
+      return readState();
+    }
+
+    function paletteCommand(id, title, run) {
+      // A palette row is a data contribution: the palette builds from
+      // `data.label` and `data.run` (PaletteContribution) and silently drops a
+      // row without a label, so the label has to live in `data`, not only in
+      // the contribution `title`.
+      return {
+        id: id,
+        area: AREA_PALETTE,
+        title: title,
+        data: { label: title, run: run },
+      };
+    }
+
+    function registerSettings() {
+      if (!isFn(ctx.registerSettingsPage)) return;
+      try {
+        const res = ctx.registerSettingsPage({
+          id: 'wait-timer',
+          title: 'Wait Timer',
+          icon: 'timer',
+          render: live(settingsView),
+        });
+        settingsPageDisposer = isFn(res) ? res : null;
+      } catch (err) {
+        settingsPageDisposer = null;
+      }
+    }
+
+    function registerCommands() {
+      mount('cmd-chip', 'wait-timer.toggle-chat-chip', paletteCommand(
+        'wait-timer.toggle-chat-chip',
+        'Wait Timer: toggle chat chip',
+        () => toggleFlag('chatChip')
+      ));
+      mount('cmd-ring', 'wait-timer.toggle-send-ring', paletteCommand(
+        'wait-timer.toggle-send-ring',
+        'Wait Timer: toggle send ring',
+        () => toggleFlag('sendRing')
+      ));
+      mount('cmd-preview', 'wait-timer.preview', paletteCommand(
+        'wait-timer.preview',
+        'Wait Timer: preview a 30s wait',
+        () => previewWait(30)
+      ));
+    }
+
+    function start() {
+      if (started || disposed) return api;
+      started = true;
+      bindEvents();
+      registerSettings();
+      registerCommands();
+      reconcile();
+      startPoll();
+      publish();
+      return api;
+    }
+
+    function stop() {
+      if (disposed) return;
+      disposed = true;
+      started = false;
+      ensureTicker(false);
+      if (poller != null) {
+        clearEvery(poller);
+        poller = null;
+      }
+      while (eventOffs.length) {
+        const off = eventOffs.pop();
+        try {
+          off();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      Array.from(mounts.keys()).forEach(unmount);
+      if (settingsPageDisposer) {
+        try {
+          settingsPageDisposer();
+        } catch (err) {
+          /* ignore */
+        }
+        settingsPageDisposer = null;
+      }
+      persistSettings(readState().settings);
+      waits.clear();
+      generic = null;
+      preview = null;
+    }
+
+    const api = {
+      start: start,
+      stop: stop,
+      setSettings: setSettings,
+      settings: () => readState().settings,
+      preview: previewWait,
+      __test: {
+        state: readState,
+        wait: () => readState().wait,
+        model: () => readState().model,
+        settings: () => readState().settings,
+        emit: handleEvent,
+        tick: onTick,
+        poll: pollOnce,
+        preview: previewWait,
+        setSettings: setSettings,
+        dismiss: dismissCurrent,
+        focused: focusedId,
+        pendingTimers: () => ({ ticker: ticker != null, poller: poller != null }),
+        internals: () => ({ waits: waits.size, generic: !!generic, preview: !!preview }),
+      },
+    };
+
+    return api;
+  }
+
+  return { create: create, DEFAULT_SETTINGS: DEFAULT_SETTINGS };
+})();
+
+export default WT_HOST;

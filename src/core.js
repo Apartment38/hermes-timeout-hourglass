@@ -1,0 +1,278 @@
+/**
+ * WT_CORE — pure timing / preset / color logic + SVG string builder for the Wait Timer plugin.
+ *
+ * No DOM, no React, no imports, no clock reads: every time-dependent helper takes `nowMs`.
+ * The build step strips the trailing `export default` line and concatenates this IIFE into
+ * the single-file runtime, so nothing here may reference anything outside this closure.
+ *
+ * Colour values are user-editable and end up inside SVG mounted with dangerouslySetInnerHTML.
+ * `resolveColor` is the only door into markup: token names in TOKENS or /^#[0-9a-f]{6}$/i,
+ * everything else falls back to the accent token.
+ */
+const WT_CORE = (() => {
+  'use strict';
+
+  /** The four theme tokens a slot may name. */
+  const TOKENS = ['accent', 'green', 'yellow', 'red'];
+
+  const TOKEN_VAR = {
+    accent: 'var(--ui-accent)',
+    green: 'var(--ui-green)',
+    yellow: 'var(--ui-yellow)',
+    red: 'var(--ui-red)'
+  };
+
+  const FALLBACK_COLOR = TOKEN_VAR.accent;
+  const DEFAULT_TRACK = 'var(--ui-stroke-secondary)';
+
+  /** Presets write all four slots; slots stay individually editable afterwards. */
+  const PRESETS = {
+    solid: { label: 'Solid', slots: ['accent', 'accent', 'accent', 'accent'] },
+    two: { label: 'Two', slots: ['accent', 'accent', 'accent', 'red'] },
+    three: { label: 'Three', slots: ['green', 'yellow', 'yellow', 'red'] },
+    four: { label: 'Four', slots: ['accent', 'green', 'yellow', 'red'] }
+  };
+
+  const DEFAULT_PRESET = 'four';
+
+  const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+  /* ------------------------------------------------------------------ numbers */
+
+  function isFiniteNumber(n) {
+    return typeof n === 'number' && Number.isFinite(n);
+  }
+
+  function clamp(n, lo, hi) {
+    return n < lo ? lo : n > hi ? hi : n;
+  }
+
+  function clamp01(n) {
+    return clamp(n, 0, 1);
+  }
+
+  /** Round to 3 decimals and never emit "-0" or exponent notation. */
+  function num(n) {
+    const r = Math.round(n * 1000) / 1000;
+    return String(r === 0 ? 0 : r);
+  }
+
+  /** Finite number clamped into [lo, hi]; anything else becomes `fallback`. */
+  function clampNum(value, lo, hi, fallback) {
+    if (!isFiniteNumber(value)) return fallback;
+    return clamp(value, lo, hi);
+  }
+
+  /* ------------------------------------------------------------------- colour */
+
+  /**
+   * Accepts ONLY a token name in TOKENS or a #rrggbb literal.
+   * Anything else (markup, quotes, css expressions, short hex, undefined) -> accent.
+   */
+  function resolveColor(value) {
+    if (typeof value !== 'string') return FALLBACK_COLOR;
+    const v = value.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(TOKEN_VAR, v)) return TOKEN_VAR[v];
+    if (HEX_RE.test(v)) return v;
+    return FALLBACK_COLOR;
+  }
+
+  /** Track defaults to the neutral stroke var; an explicit value still goes through the guard. */
+  function resolveTrackColor(value) {
+    if (value === undefined || value === null || value === '') return DEFAULT_TRACK;
+    return resolveColor(value);
+  }
+
+  /* -------------------------------------------------------------------- bands */
+
+  /**
+   * Quarter bands of the remaining budget, high to low:
+   *   0: (0.75, 1.00]   1: (0.50, 0.75]   2: (0.25, 0.50]   3: [0.00, 0.25]
+   * Boundaries belong to the *lower* slot: 0.75 -> 1, 0.25 -> 3, 1.0 -> 0.
+   */
+  function bandIndex(fraction) {
+    const f = isFiniteNumber(fraction) ? clamp01(fraction) : 0;
+    if (f > 0.75) return 0;
+    if (f > 0.5) return 1;
+    if (f > 0.25) return 2;
+    return 3;
+  }
+
+  /** Slot value string for the band that owns `fraction`. */
+  function slotColor(slots, fraction) {
+    const idx = bandIndex(fraction);
+    const value = Array.isArray(slots) ? slots[idx] : undefined;
+    return typeof value === 'string' && value ? value : 'accent';
+  }
+
+  /* -------------------------------------------------------------------- timing */
+
+  /** Remaining share of the budget, clamped to 0..1; null when there is no deadline. */
+  function remainingFraction(startedAt, endsAt, nowMs) {
+    if (!isFiniteNumber(endsAt)) return null;
+    if (!isFiniteNumber(nowMs) || !isFiniteNumber(startedAt)) return null;
+    const duration = endsAt - startedAt;
+    if (duration <= 0) return nowMs >= endsAt ? 0 : 1;
+    return clamp01((endsAt - nowMs) / duration);
+  }
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  /** 8:42 / 1:02:03; negatives, null and non-numbers clamp to 0:00. */
+  function formatClock(ms) {
+    if (!isFiniteNumber(ms) || ms <= 0) return '0:00';
+    const total = Math.floor(ms / 1000);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total / 60) % 60;
+    const seconds = total % 60;
+    if (hours > 0) return hours + ':' + pad2(minutes) + ':' + pad2(seconds);
+    return minutes + ':' + pad2(seconds);
+  }
+
+  /* ---------------------------------------------------------------------- svg */
+
+  const INDETERMINATE_DASH_SHARE = 0.3;
+  const INDETERMINATE_SECONDS = '1.5s';
+
+  /**
+   * ringSvg({ size, stroke, gapDeg, fraction|null, color, trackColor, animate })
+   *
+   * Arc starts at 12 o'clock (`rotate(-90 cx cy)`) and sweeps clockwise for
+   * fraction * 360 - gapDeg degrees, so the END retreats counterclockwise as time
+   * drains while the start stays pinned. A faint track circle sits behind it.
+   * fraction null -> indeterminate: ~30% dash marching via a <style> keyframe,
+   * emitted only when animate !== false.
+   *
+   * Every geometry input is clamped; every colour goes through the guard. Nothing
+   * caller-supplied is ever interpolated raw.
+   */
+  function ringSvg(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const size = clampNum(o.size, 8, 512, 18);
+    const strokeFallback = Math.max(1, Math.round(size * 0.14 * 1000) / 1000);
+    const stroke = clampNum(o.stroke, 0.5, Math.max(0.5, size / 2), strokeFallback);
+    const gapDeg = clampNum(o.gapDeg, 0, 180, 0);
+    const animate = o.animate !== false;
+
+    const r = Math.max(0.5, Math.round(((size - stroke) / 2) * 1000) / 1000);
+    const c = size / 2;
+    const circ = 2 * Math.PI * r;
+
+    const color = resolveColor(o.color);
+    const track = resolveTrackColor(o.trackColor);
+
+    let fraction = null;
+    if (o.fraction !== null && o.fraction !== undefined) {
+      if (isFiniteNumber(o.fraction)) fraction = clamp01(o.fraction);
+    }
+
+    const cx = num(c);
+    const rr = num(r);
+    const sw = num(stroke);
+
+    const out = [];
+    out.push(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + num(size) + ' ' + num(size) +
+        '" width="' + num(size) + '" height="' + num(size) + '" aria-hidden="true" focusable="false">'
+    );
+
+    // Track: the depleted remainder, faint, always behind the arc.
+    out.push(
+      '<circle cx="' + cx + '" cy="' + cx + '" r="' + rr + '" fill="none" stroke="' + track +
+        '" stroke-width="' + sw + '" stroke-linecap="round" opacity="0.35"/>'
+    );
+
+    if (fraction === null) {
+      const dash = circ * INDETERMINATE_DASH_SHARE;
+      if (animate) {
+        out.push(
+          '<style>@keyframes wt-ring-march{from{stroke-dashoffset:0}to{stroke-dashoffset:' +
+            num(-circ) + '}}.wt-ring-march{animation:wt-ring-march ' + INDETERMINATE_SECONDS +
+            ' linear infinite}</style>'
+        );
+      }
+      out.push(
+        '<circle class="wt-ring-march" cx="' + cx + '" cy="' + cx + '" r="' + rr +
+          '" fill="none" stroke="' + color + '" stroke-width="' + sw +
+          '" stroke-linecap="round" transform="rotate(-90 ' + cx + ' ' + cx + ')"' +
+          ' stroke-dasharray="' + num(dash) + ' ' + num(circ - dash) + '" stroke-dashoffset="0"/>'
+      );
+    } else {
+      const sweep = clamp(fraction * 360 - gapDeg, 0, 360);
+      const arc = (circ * sweep) / 360;
+      if (arc > 0.01) {
+        // Dash begins at the circle's path start; rotate(-90) puts that at 12 o'clock,
+        // and circle paths run clockwise, so the arc grows clockwise from the top.
+        out.push(
+          '<circle cx="' + cx + '" cy="' + cx + '" r="' + rr + '" fill="none" stroke="' + color +
+            '" stroke-width="' + sw + '" stroke-linecap="round" transform="rotate(-90 ' + cx + ' ' + cx +
+            ')" stroke-dasharray="' + num(arc) + ' ' + num(Math.max(0, circ - arc)) +
+            '" stroke-dashoffset="0"/>'
+        );
+      }
+    }
+
+    out.push('</svg>');
+    return out.join('');
+  }
+
+  /* ----------------------------------------------------------------- chip text */
+
+  // Titles in kind order: clarify, approval, generic.
+  const TITLES = {
+    clarify: 'Waiting on you',
+    approval: 'Approval needed',
+    generic: 'Clarify question'
+  };
+
+  /** { title, detail, time, fraction|null, tone } — all display decisions for the chip. */
+  function chipText(wait, nowMs) {
+    const w = wait && typeof wait === 'object' ? wait : {};
+    const kind = typeof w.kind === 'string' ? w.kind : '';
+    const startedAt = isFiniteNumber(w.startedAt) ? w.startedAt : null;
+    const endsAt = isFiniteNumber(w.endsAt) ? w.endsAt : null;
+    const now = isFiniteNumber(nowMs) ? nowMs : startedAt === null ? 0 : startedAt;
+
+    const fraction = endsAt !== null
+      ? remainingFraction(startedAt === null ? endsAt : startedAt, endsAt, now)
+      : null;
+
+    let time;
+    if (endsAt !== null) {
+      time = formatClock(Math.max(0, endsAt - now));
+    } else {
+      time = 'waiting ' + formatClock(startedAt === null ? 0 : Math.max(0, now - startedAt));
+    }
+
+    let tone = 'ok';
+    if (fraction !== null) {
+      if (fraction <= 0.25) tone = 'danger';
+      else if (fraction <= 0.5) tone = 'warn';
+    }
+
+    return {
+      title: TITLES[kind] || TITLES.clarify,
+      detail: typeof w.reason === 'string' ? w.reason : '',
+      time: time,
+      fraction: fraction,
+      tone: tone
+    };
+  }
+
+  return {
+    TOKENS,
+    PRESETS,
+    DEFAULT_PRESET,
+    bandIndex,
+    slotColor,
+    remainingFraction,
+    formatClock,
+    ringSvg,
+    chipText,
+    resolveColor
+  };
+})();
+
+export default WT_CORE;

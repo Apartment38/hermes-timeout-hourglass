@@ -57,19 +57,30 @@ does not invent one: the ring stays full with a slow marching dash and the chip 
 
 ## Install
 
-### From the catalog or a repository
+### From the repository
 
 ```bash
-hermes plugins install <owner>/hermes-hourglass
-hermes plugins enable wait-timer
+hermes plugins install Apartment38/hermes-timeout-hourglass --enable
 ```
 
-This installs the package under `$HERMES_HOME/plugins/wait-timer/` (`plugin.yaml` plus
-`desktop/plugin.js`). The Desktop half of a package arrives **disabled**: after
-enabling it here, flip it on in **Capabilities ▸ Plugins**, then run `⌘K` →
-**Reload desktop plugins** if the composer does not update on its own.
+The package lands in `$HERMES_HOME/plugins/wait-timer/` with `plugin.yaml` and
+`desktop/plugin.js`, and `--enable` turns the agent half on. One extra switch is needed:
+a package's Desktop half ships opt-in, so enable it once in **Capabilities ▸ Plugins**.
+After that the composer picks it up. If it does not, `⌘K` → **Reload desktop plugins**
+forces a rescan.
 
-### From a checkout
+### Updating
+
+```bash
+hermes plugins check-updates        # read-only: what has a newer pin upstream
+hermes plugins update wait-timer    # re-clone the repository at its current HEAD
+```
+
+The Desktop half is re-copied whenever the package's `plugin.js` changes, so an update
+reaches the composer without anyone touching `desktop-plugins/` by hand. `hermes plugins
+auto-update` shows or sets unattended updates.
+
+### From a checkout (development)
 
 ```bash
 ./install.sh          # build and install as a standalone desktop plugin
@@ -82,11 +93,15 @@ directory and loads new plugins within a few seconds, with hot reload on every l
 save. Installed this way it is enabled immediately. If it does not appear, run `⌘K` →
 **Reload desktop plugins**.
 
+The script refuses to run while a package install owns the plugin, because that copy is
+where upstream updates land. Pass `--force` to shadow it while testing locally, and note
+that Electron stops adopting its own copy once the bytes diverge.
+
 ### Uninstall
 
-Remove the plugin's folder (`~/.hermes/desktop-plugins/wait-timer/` for the standalone
-install, or `hermes plugins remove wait-timer` for the packaged one). Turning it off in
-**Settings → Plugins** first means the app is not reading the folder while you delete it.
+`hermes plugins remove wait-timer` for the package install. For the checkout install,
+turn it off in **Settings → Plugins** and delete
+`~/.hermes/desktop-plugins/wait-timer/`.
 
 ## What it touches
 

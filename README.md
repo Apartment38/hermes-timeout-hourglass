@@ -19,9 +19,10 @@ Two placements, each switched on and off independently:
 | Chat chip | A banner strip directly above the message input, in the chat column | on |
 | Send ring | A ring drawn around the composer's send button | on |
 
-The ring starts **full** and depletes clockwise from 12 o'clock as the deadline
-approaches. The remaining arc is one colour: the colour of the band the remaining
-fraction falls into.
+The ring starts as a **full** circle. As the deadline approaches, its clockwise end
+retreats back toward 12 o'clock, so the arc shrinks from the top-left and the last
+sliver left sits at the top. The remaining arc is one colour: the colour of the band
+the remaining fraction falls into.
 
 | Band | Remaining time | Slot |
 |---|---|---|

@@ -149,7 +149,7 @@ const html = `<!doctype html><meta charset="utf-8"><title>Wait Timer preview</ti
   .spin row{display:flex}
 </style>
 <h1>Wait Timer — rendered from src/core.js + src/ui.js</h1>
-<div style="color:var(--ui-text-secondary)">Ring depletes clockwise from 12 o'clock; colour is the band for the remaining fraction.</div>
+<div style="color:var(--ui-text-secondary)">Ring starts full; its clockwise end retreats toward 12 o'clock. Colour is the band for the remaining fraction.</div>
 ${grid}
 <h2>ChatChip (real component output)</h2>
 ${chips}

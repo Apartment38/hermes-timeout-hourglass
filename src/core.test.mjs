@@ -425,7 +425,7 @@ test('chipText counts up when there is no deadline', () => {
   const wait = { kind: 'generic', startedAt: 1000, endsAt: null, reason: 'Password required' };
   const out = CORE.chipText(wait, 126000);
   assert.deepEqual(out, {
-    title: 'Clarify question',
+    title: 'Waiting on you',
     detail: 'Password required',
     time: 'waiting 2:05',
     fraction: null,

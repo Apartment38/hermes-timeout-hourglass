@@ -224,7 +224,7 @@ const WT_CORE = (() => {
   const TITLES = {
     clarify: 'Waiting on you',
     approval: 'Approval needed',
-    generic: 'Clarify question'
+    generic: 'Waiting on you'
   };
 
   /** { title, detail, time, fraction|null, tone } — all display decisions for the chip. */

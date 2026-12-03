@@ -378,14 +378,18 @@ test('STYLE: mounts the march keyframes and the slow stroke transition', () => {
   assert.match(css, /prefers-reduced-motion/);
 });
 
-test('SendRing: measures the submit button, paints a fixed ring, cleans up', () => {
+test('SendRing: measures the submit button, paints a ring anchored to itself, cleans up', () => {
   // Minimal fake DOM. ref #1 = anchor, #2 = overlay, #3 = live values; the
   // stub useRef seeds them in call order so the effect sees a mounted anchor.
   const overlay = { style: {}, innerHTML: '' };
   const button = Object.freeze({
     getBoundingClientRect: () => ({ left: 100, top: 200, width: 30, height: 30 })
   });
-  const anchor = { parentElement: { querySelector: (sel) => (sel === 'button[type="submit"]' ? button : null) } };
+  const anchor = {
+    // The overlay is positioned relative to this anchor, so the fake needs a rect.
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    parentElement: { querySelector: (sel) => (sel === 'button[type="submit"]' ? button : null) }
+  };
 
   const refs = [];
   let effectRun = null;
@@ -443,7 +447,10 @@ test('SendRing: measures the submit button, paints a fixed ring, cleans up', () 
     assert.equal(overlay.innerHTML, 'sentinel', 'paint is throttled to ~10fps');
 
     // Button gone -> nothing visible.
-    const goneAnchor = { parentElement: { querySelector: () => null } };
+    const goneAnchor = {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+      parentElement: { querySelector: () => null }
+    };
     refs[0].current = goneAnchor;
     scheduled(2000);
     assert.equal(overlay.style.opacity, '0');
@@ -482,7 +489,7 @@ test('hooks are only the injected ones (no react import, components are plain fu
     assert.equal(tree.type, 'span');
     assert.equal(tree.props['data-wt-anchor'], 'hermes-timeout-hourglass');
     const overlay = tree.props.children;
-    assert.equal(overlay.props.style.position, 'fixed');
+    assert.equal(overlay.props.style.position, 'absolute');
     assert.equal(overlay.props.style.pointerEvents, 'none');
     assert.ok(overlay.props.style.zIndex > 0 && overlay.props.style.zIndex < 10, 'modest z-index');
     assert.equal(typeof overlay.props.ref, 'object', 'overlay ref for imperative painting');

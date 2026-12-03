@@ -735,20 +735,30 @@ const WT_UI = (function () {
           if (o.innerHTML) o.innerHTML = '';
         }
 
+        var lastSvg = '';
+
         function paint(btn) {
           var o = overlayRef.current;
           if (!o) return;
+          var a = anchorRef.current;
           var rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
-          if (!rect || (!rect.width && !rect.height)) { hide(); return; }
+          var arect = a && a.getBoundingClientRect ? a.getBoundingClientRect() : null;
+          if (!rect || !arect || (!rect.width && !rect.height)) { hide(); return; }
           var live = liveRef.current || { fraction: null, color: 'var(--ui-accent)', animate: true };
           var size = Math.max(8, Math.round(rect.height) + 6);
           var svg = ringMarkup(size, 3, live.fraction, live.color, live.animate);
           if (!svg) { hide(); return; }
           // Safe: `svg` comes from CORE.ringSvg, which validates colour/geometry via
           // resolveColor, and safeSvg() additionally refuses <script>/on*/javascript:.
-          if (o.innerHTML !== svg) o.innerHTML = svg;
-          var left = rect.left + rect.width / 2 - size / 2;
-          var top = rect.top + rect.height / 2 - size / 2;
+          // Compare against what WE last wrote, not o.innerHTML: the browser
+          // normalises markup, so that comparison is never equal and every tick
+          // rewrote the SVG, restarting the march animation 10x a second.
+          if (lastSvg !== svg) { o.innerHTML = svg; lastSvg = svg; }
+          // Offsets are measured against our own anchor, and the overlay sits absolutely
+          // inside it. Viewport coordinates would break under a transformed ancestor,
+          // where `position: fixed` resolves against that ancestor instead of the window.
+          var left = (rect.left + rect.width / 2) - arect.left - size / 2;
+          var top = (rect.top + rect.height / 2) - arect.top - size / 2;
           o.style.transform = 'translate(' + Math.round(left) + 'px,' + Math.round(top) + 'px)';
           o.style.width = size + 'px';
           o.style.height = size + 'px';
@@ -801,6 +811,7 @@ const WT_UI = (function () {
         'aria-hidden': true,
         style: {
           display: 'inline-block',
+          position: 'relative',
           flex: '0 0 auto',
           width: 0,
           height: 0,
@@ -816,7 +827,7 @@ const WT_UI = (function () {
           'data-wt-ring-overlay': true,
           'aria-hidden': true,
           style: {
-            position: 'fixed',
+            position: 'absolute',
             left: 0,
             top: 0,
             width: '0px',

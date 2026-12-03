@@ -181,7 +181,7 @@ const WT_HOST = (() => {
     }
 
     function fallbackChipText(wait, at) {
-      const titles = { clarify: 'Clarify question', approval: 'Approval needed', generic: 'Waiting on you' };
+      const titles = { clarify: 'Waiting on you', approval: 'Approval needed', generic: 'Waiting on you' };
       const tone = wait.endsAt == null
         ? 'ok'
         : fallbackFraction(wait, at) <= 0.25

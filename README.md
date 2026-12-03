@@ -155,8 +155,15 @@ the same way.
 
 | Source | Covers | What it provides |
 |---|---|---|
-| `clarify.request`, `approval.request` gateway events | Clarify questions, command approvals | Exact start, reason text, and `timeout_s` when the backend sets one |
-| `session.active_list` poll, every 3 s | Password, sudo and vault prompts | A generic count-up: the session reports `status: "waiting"`, with no reason and no deadline |
+| `session.active_list` poll, every 3 s | every wait: clarify, approval, password, sudo, vault | the start time and `status: "waiting"`, so a count-up with no reason and no deadline |
+| `clarify.request` / `approval.request` gateway events | clarify and approval, **when the backend publishes them** | exact start, reason text, and `timeout_s` |
+
+Measured on 2026-12-02 in the Desktop app: while a clarify question was open, thirty
+gateway events reached the plugin and **none of them were `clarify.request`**. The desktop
+receives clarify and approval prompts as server requests, which plugins cannot observe, so
+in practice the poll is the only source and the timer counts up instead of down. The
+countdown path is implemented and tested; it starts working the day a control event with
+`timeout_s` is published to the renderer.
 
 The matched `clarify.settled` and `approval.settled` events clear a timed wait
 immediately. A timed wait that expires without a settle stays at empty until the turn
@@ -216,9 +223,11 @@ plugin leaves nothing running.
 - **The chip is a composer banner, not part of the prompt card.** Plugins have no seam
   into the transcript's clarify card, so the nearest documented surface is the strip
   above the input.
-- **Password, sudo and vault prompts show a count-up, not a countdown.** Those prompts
-  arrive as server requests and publish no gateway event, so they carry no deadline
-  for the plugin to read.
+- **Every prompt shows a count-up, not a countdown, in the Desktop app.** Clarify,
+  approval, password, sudo and vault prompts all reach the desktop as server requests,
+  which publish no gateway event and expose no deadline to a plugin. The countdown ring
+  appears only if a `clarify.request` or `approval.request` event with `timeout_s` shows
+  up, which today it does not.
 - **One timer at a time.** Only the focused chat's wait is drawn. A prompt in another
   chat still shows in the sidebar's own status dot, and the timer follows you when you
   switch to that chat.

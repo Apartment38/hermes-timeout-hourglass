@@ -467,8 +467,44 @@ const WT_UI = (function () {
             key: 'switches',
             style: { display: 'flex', flexDirection: 'column', gap: '10px' },
             children: [
-              switchRow('chatChip', 'Chat chip', 'Countdown chip above the composer'),
-              switchRow('sendRing', 'Ring around send', 'Depleting ring drawn on the send button')
+              switchRow('chatChip', 'Chat chip', 'Chip above the composer'),
+              switchRow('sendRing', 'Ring around send', 'Ring drawn on the send button'),
+              jsx('div', {
+                key: 'timeout',
+                style: { display: 'flex', alignItems: 'center', gap: '8px' },
+                children: [
+                  jsx('span', {
+                    key: 'l',
+                    style: { fontSize: '12px', color: 'var(--ui-text-secondary)' },
+                    children: 'Fade duration (seconds)'
+                  }),
+                  jsx('input', {
+                    key: 'i',
+                    type: 'number',
+                    min: 0,
+                    max: 86400,
+                    step: 30,
+                    'data-wt-timeout': true,
+                    'aria-label': 'Fade duration in seconds',
+                    value: String(settings && settings.timeoutSec != null ? settings.timeoutSec : 600),
+                    onChange: function (ev) {
+                      var raw = ev && ev.target ? ev.target.value : '';
+                      var n = Number(raw);
+                      setSettings({ timeoutSec: Number.isFinite(n) && n >= 0 ? n : 600 });
+                    },
+                    style: {
+                      width: '72px',
+                      font: 'inherit',
+                      fontSize: '12px',
+                      padding: '3px 4px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--ui-stroke-secondary)',
+                      background: 'var(--ui-bg-elevated)',
+                      color: 'var(--ui-text-primary)'
+                    }
+                  })
+                ]
+              })
             ]
           }),
           jsx('div', {

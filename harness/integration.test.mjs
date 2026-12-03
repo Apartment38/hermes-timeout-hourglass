@@ -78,6 +78,7 @@ test('bundle shape and register defaults', async (t) => {
     sendRing: true,
     preset: 'four',
     slots: ['accent', 'green', 'yellow', 'red'],
+    timeoutSec: 600,
   });
 
   env.dispose();
@@ -170,20 +171,45 @@ test('toggling chatChip off removes the composer.top contribution', async () => 
   env.dispose();
 });
 
-test('poll fallback: waiting focused session yields a generic count-up wait', async () => {
+test('poll fallback: waiting yields a timed gate that fades over timeoutSec', async () => {
   const { env, inst, clock } = await startEnv();
   env.setSessions([{ id: 'sess-1', status: 'waiting' }]);
   await clock.advance(3000);
 
   const wait = inst.__test.wait();
   assert.ok(wait, 'poll produced a wait');
-  assert.equal(wait.kind, 'generic');
+  assert.equal(wait.kind, 'gate');
   assert.equal(wait.source, 'poll');
-  assert.equal(wait.endsAt, null);
+  assert.equal(wait.endsAt - wait.startedAt, 600000, 'fade runs for timeoutSec (600s default)');
+  assert.equal(inst.__test.model().fraction, 1, 'ring starts full');
+
+  // Half the configured duration later, half the ring is left: 1% per 1%.
+  await clock.advance(300000);
+  const half = inst.__test.model().fraction;
+  assert.ok(Math.abs(half - 0.5) < 0.02, 'fraction tracks elapsed / duration, got ' + half);
 
   env.setSessions([{ id: 'sess-1', status: 'idle' }]);
   await clock.advance(3000);
-  assert.equal(inst.__test.wait(), null, 'generic wait drops when session stops waiting');
+  assert.equal(inst.__test.wait(), null, 'gate wait drops when the session stops waiting');
+  env.dispose();
+});
+
+test('poll fallback: working yields a spinning busy wait, then clears', async () => {
+  const { env, inst, clock } = await startEnv();
+  // An approval never leaves `working`, which is why this state exists at all.
+  env.setSessions([{ id: 'sess-1', status: 'working' }]);
+  await clock.advance(3000);
+
+  const wait = inst.__test.wait();
+  assert.ok(wait, 'busy turn draws something');
+  assert.equal(wait.kind, 'busy');
+  assert.equal(wait.endsAt, null, 'no deadline: the ring spins');
+  assert.equal(inst.__test.model().fraction, null, 'indeterminate ring');
+  assert.equal(inst.__test.model().title, 'Working');
+
+  env.setSessions([{ id: 'sess-1', status: 'idle' }]);
+  await clock.advance(3000);
+  assert.equal(inst.__test.wait(), null, 'busy wait clears when the turn ends');
   env.dispose();
 });
 

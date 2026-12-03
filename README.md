@@ -144,7 +144,8 @@ Settings persist per profile through the plugin's own storage namespace. Default
   "chatChip": true,
   "sendRing": true,
   "preset": "four",
-  "slots": ["accent", "green", "yellow", "red"]
+  "slots": ["accent", "green", "yellow", "red"],
+  "timeoutSec": 600
 }
 ```
 
@@ -153,22 +154,23 @@ Settings persist per profile through the plugin's own storage namespace. Default
 The plugin combines two signals, because not every prompt kind reaches the renderer
 the same way.
 
-| Source | Covers | What it provides |
-|---|---|---|
-| `session.active_list` poll, every 3 s | clarify, password, sudo and vault prompts: anything the gateway parks as an open request | the start time and `status: "waiting"`, so a count-up with no reason and no deadline |
-| `clarify.request` / `approval.request` gateway events | clarify and approval, **when the backend publishes them** | exact start, reason text, and `timeout_s` |
+| `session.active_list` status | What is drawn |
+|---|---|
+| `waiting` | a gate: the chip counts down and the ring starts full, then fades away counter-clockwise from 12 o'clock, one percent per percent of `timeoutSec`, gone when it elapses |
+| `working` | a live turn: both rings spin under a chip reading **Working**, with no deadline and no action needed |
+| anything else | nothing |
 
-Measured on 2026-12-02 in the Desktop app, which is why the table is narrower than the
-feature list:
+`working` is not specific to approvals. It is the state of any turn in progress, and it is
+the only state an approval ever reports, so the spin is how approvals surface: measured on
+2026-12-02, nineteen samples 400 ms apart during a held approval all returned `working`,
+and no `approval.request` event was published. The same measurement found no
+`clarify.request` while a clarify was open, which is why the gate's deadline comes from
+`timeoutSec` rather than from the prompt.
 
-- While a clarify question was open, thirty gateway events reached the plugin and **none
-  were `clarify.request`**, so there is no deadline to count down to.
-- While an approval card was held open, nineteen samples 400 ms apart **all reported
-  `status: "working"`**, and no `approval.request` event was published either. Command
-  approvals are therefore not detected at all today, unlike the other prompt kinds.
-
-The countdown path is implemented and tested; it starts working the day a control event
-carrying `timeout_s` is published to the renderer.
+A `clarify.request` or `approval.request` event, if one is ever published, still wins: it
+carries the real `timeout_s`, and the matched settled event clears the wait immediately. A
+timed wait that expires without a settle stays at empty until the turn moves on, because the
+prompt is still on screen at that point.
 
 The matched `clarify.settled` and `approval.settled` events clear a timed wait
 immediately. A timed wait that expires without a settle stays at empty until the turn
@@ -228,11 +230,12 @@ plugin leaves nothing running.
 - **The chip is a composer banner, not part of the prompt card.** Plugins have no seam
   into the transcript's clarify card, so the nearest documented surface is the strip
   above the input.
-- **Command approvals are not detected in the Desktop app.** A held approval reports
-  `status: "working"` and publishes no event, so nothing is drawn for it. The other prompt
-  kinds are detected but count up rather than down, because no deadline reaches a plugin.
-  Both are transport limits on the app side, not plugin choices; the countdown ring
-  appears if a `clarify.request` or `approval.request` event with `timeout_s` turns up.
+- **An approval looks like any other busy turn.** Approvals report `status: "working"` and
+  publish no event, so the rings spin under **Working** exactly as they do while the agent
+  is thinking or running a tool. Nothing distinguishes the two.
+- **The gate's fade uses the configured duration, not the prompt's own deadline.** No
+  plugin-facing RPC exposes `agent.clarify_timeout`, so `timeoutSec` (default 600 s) stands
+  in for it. Change it in Settings if the agent value differs.
 - **One timer at a time.** Only the focused chat's wait is drawn. A prompt in another
   chat still shows in the sidebar's own status dot, and the timer follows you when you
   switch to that chat.

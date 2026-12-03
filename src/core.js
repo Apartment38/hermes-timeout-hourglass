@@ -227,11 +227,15 @@ const WT_CORE = (() => {
 
   /* ----------------------------------------------------------------- chip text */
 
-  // Titles in kind order: clarify, approval, generic.
+  // Titles in kind order. `gate` is a wait with a deadline taken from the poll,
+  // `busy` is a live turn: the state an approval never leaves, so it is the only
+  // thing a plugin can paint for one.
   const TITLES = {
     clarify: 'Waiting on you',
     approval: 'Approval needed',
-    generic: 'Waiting on you'
+    generic: 'Waiting on you',
+    gate: 'Waiting on you',
+    busy: 'Working'
   };
 
   /** { title, detail, time, fraction|null, tone } — all display decisions for the chip. */

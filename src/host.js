@@ -10,6 +10,10 @@ const WT_HOST = (() => {
     sendRing: true,
     preset: 'four',
     slots: ['accent', 'green', 'yellow', 'red'],
+    // Fade duration for a wait that reports `waiting`. It mirrors
+    // agent.clarify_timeout, which no plugin-facing RPC exposes, so it is a
+    // setting here rather than a value read back from the agent config.
+    timeoutSec: 600,
   };
 
   const SETTLE_TYPES = { 'clarify.request': 'clarify', 'approval.request': 'approval' };
@@ -58,6 +62,9 @@ const WT_HOST = (() => {
       slots: Array.isArray(base.slots) && base.slots.length === 4
         ? base.slots.slice(0, 4)
         : DEFAULT_SETTINGS.slots.slice(),
+      timeoutSec: Number.isFinite(Number(base.timeoutSec))
+        ? Math.min(Math.max(Number(base.timeoutSec), 0), 86400)
+        : DEFAULT_SETTINGS.timeoutSec,
     };
   }
 
@@ -160,6 +167,8 @@ const WT_HOST = (() => {
       if (core.PRESETS && !core.PRESETS[next.preset]) {
         next.preset = core.DEFAULT_PRESET || DEFAULT_SETTINGS.preset;
       }
+      const secs = Number(next.timeoutSec);
+      next.timeoutSec = Number.isFinite(secs) && secs >= 0 ? Math.min(secs, 86400) : DEFAULT_SETTINGS.timeoutSec;
       return next;
     }
 
@@ -181,7 +190,7 @@ const WT_HOST = (() => {
     }
 
     function fallbackChipText(wait, at) {
-      const titles = { clarify: 'Waiting on you', approval: 'Approval needed', generic: 'Waiting on you' };
+      const titles = { clarify: 'Waiting on you', approval: 'Approval needed', generic: 'Waiting on you', gate: 'Waiting on you', busy: 'Working' };
       const tone = wait.endsAt == null
         ? 'ok'
         : fallbackFraction(wait, at) <= 0.25
@@ -395,8 +404,9 @@ const WT_HOST = (() => {
     function pollOnce() {
       const focus = focusedId();
       if (!focus) return Promise.resolve(null);
-      const active = pickActive();
-      if (active && active.endsAt != null) return Promise.resolve(null);
+      // Only an event-derived wait outranks the poll: it carries a real deadline.
+      // A poll-derived wait must not suppress the next poll, or a gate would never
+      // notice that it had been answered.
       if (hasFocusedEventWait(focus)) {
         if (generic && generic.sessionId === focus) {
           generic = null;
@@ -415,12 +425,34 @@ const WT_HOST = (() => {
           if (disposed) return null;
           const sessions = res && Array.isArray(res.sessions) ? res.sessions : [];
           const row = sessions.filter((s) => s && String(s.id) === focus)[0] || null;
-          const waiting = !!row && row.status === 'waiting';
+          const status = row ? String(row.status) : '';
+          const waiting = status === 'waiting';
+          const busy = status === 'working';
+
           if (waiting) {
-            if (!generic || generic.sessionId !== focus) {
+            // A gate with a deadline: full ring, fading counter-clockwise from 12
+            // at one percent per percent of the configured duration.
+            const span = Number((readState().settings || DEFAULT_SETTINGS).timeoutSec) * 1000;
+            if (!generic || generic.sessionId !== focus || generic.kind !== 'gate') {
+              const at = now();
               generic = {
-                promptId: '__generic__',
-                kind: 'generic',
+                promptId: '__gate__',
+                kind: 'gate',
+                source: 'poll',
+                startedAt: at,
+                endsAt: Number.isFinite(span) && span > 0 ? at + span : null,
+                reason: '',
+                sessionId: focus,
+                choices: null,
+              };
+            }
+          } else if (busy) {
+            // A live turn. An approval never leaves this state, so this is the only
+            // way to show anything for one: spin, no deadline, no action needed.
+            if (!generic || generic.sessionId !== focus || generic.kind !== 'busy') {
+              generic = {
+                promptId: '__busy__',
+                kind: 'busy',
                 source: 'poll',
                 startedAt: now(),
                 endsAt: null,

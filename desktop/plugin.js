@@ -192,7 +192,13 @@ const WT_CORE = (() => {
 
     if (fraction === null) {
       const dash = circ * INDETERMINATE_DASH_SHARE;
-      if (animate) {
+      // The march is driven by `phase` (0..1 of one revolution) so it repaints like
+      // everything else. CSS keyframes were used first and did not animate in the
+      // Desktop renderer: the animation object existed with correct keyframes and the
+      // offset never moved. A caller that passes no phase still gets the stylesheet.
+      const hasPhase = o.phase !== undefined && o.phase !== null && isFiniteNumber(o.phase);
+      const phase = hasPhase ? ((o.phase % 1) + 1) % 1 : 0;
+      if (animate && !hasPhase) {
         out.push(
           '<style>@keyframes wt-ring-march{from{stroke-dashoffset:0}to{stroke-dashoffset:' +
             num(-circ) + '}}.wt-ring-march{animation:wt-ring-march ' + INDETERMINATE_SECONDS +
@@ -203,7 +209,8 @@ const WT_CORE = (() => {
         '<circle class="wt-ring-march" cx="' + cx + '" cy="' + cx + '" r="' + rr +
           '" fill="none" stroke="' + color + '" stroke-width="' + sw +
           '" stroke-linecap="round" transform="rotate(-90 ' + cx + ' ' + cx + ')"' +
-          ' stroke-dasharray="' + num(dash) + ' ' + num(circ - dash) + '" stroke-dashoffset="0"/>'
+          ' stroke-dasharray="' + num(dash) + ' ' + num(circ - dash) + '"' +
+          ' stroke-dashoffset="' + num(-circ * phase) + '"/>'
       );
     } else {
       const sweep = clamp(fraction * 360 - gapDeg, 0, 360);
@@ -300,6 +307,7 @@ const WT_UI = (function () {
   'use strict';
 
   /** Band labels, index === slot index === CORE.bandIndex(fraction). */
+  var MARCH_MS = 1500;
   var BAND_LABELS = ['100-75%', '75-50%', '50-25%', '25-0%'];
 
   /** Fallback swatch for `<input type="color">` when a slot holds a token. This is a
@@ -452,12 +460,17 @@ const WT_UI = (function () {
     function ringMarkup(size, stroke, fraction, color, animate) {
       if (typeof CORE.ringSvg !== 'function') return '';
       try {
+        var indeterminate = fraction === null || fraction === undefined;
         var out = CORE.ringSvg({
           size: size,
           stroke: stroke,
-          fraction: fraction === null || fraction === undefined ? null : clamp01(fraction),
+          fraction: indeterminate ? null : clamp01(fraction),
           color: color,
-          animate: animate !== false
+          animate: indeterminate ? false : animate !== false,
+          // One revolution per MARCH_MS, derived from the clock so the march is
+          // repainted with the rest of the ring. CSS keyframes were tried first and
+          // did not move in the Desktop renderer.
+          phase: indeterminate ? (Date.now() % MARCH_MS) / MARCH_MS : undefined
         });
         return safeSvg(out);
       } catch (e) {
@@ -1186,7 +1199,7 @@ const WT_HOST = (() => {
   const SETTLE_TYPES = { 'clarify.request': 'clarify', 'approval.request': 'approval' };
   const EVENT_TYPES = ['clarify.request', 'approval.request', 'clarify.settled', 'approval.settled'];
   const POLL_MS = 3000;
-  const TICK_MS = 250;
+  const TICK_MS = 120;
   const PREVIEW_MS = 30000;
 
   function isFn(v) {

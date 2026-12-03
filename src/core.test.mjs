@@ -238,6 +238,20 @@ test('indeterminate markup: marching ~30% dash plus a keyframe', () => {
   assert.ok(svg.includes('opacity="0.35"'), 'track present');
 });
 
+test('indeterminate march advances with phase and needs no stylesheet', () => {
+  const offsetOf = (svg) => {
+    const m = svg.match(/stroke-dashoffset="([-\d.]+)"/);
+    return m ? Number(m[1]) : NaN;
+  };
+  const a = CORE.ringSvg({ size: 60, stroke: 4, fraction: null, color: 'accent', phase: 0 });
+  const b = CORE.ringSvg({ size: 60, stroke: 4, fraction: null, color: 'accent', phase: 0.5 });
+  const c = CORE.ringSvg({ size: 60, stroke: 4, fraction: null, color: 'accent', phase: 0.99 });
+
+  assert.equal(a.indexOf('<style>'), -1, 'no CSS animation when the caller drives the phase');
+  assert.ok(Number.isFinite(offsetOf(a)) && Number.isFinite(offsetOf(b)), 'offset is numeric');
+  assert.ok(offsetOf(a) > offsetOf(b) && offsetOf(b) > offsetOf(c), 'offset advances with phase');
+});
+
 test('indeterminate with animate:false keeps the dash but drops the <style>', () => {
   const svg = CORE.ringSvg({ size: 20, stroke: 2, fraction: null, animate: false });
   assert.equal(svg.includes('<style>'), false);

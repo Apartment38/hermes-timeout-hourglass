@@ -186,7 +186,13 @@ const WT_CORE = (() => {
 
     if (fraction === null) {
       const dash = circ * INDETERMINATE_DASH_SHARE;
-      if (animate) {
+      // The march is driven by `phase` (0..1 of one revolution) so it repaints like
+      // everything else. CSS keyframes were used first and did not animate in the
+      // Desktop renderer: the animation object existed with correct keyframes and the
+      // offset never moved. A caller that passes no phase still gets the stylesheet.
+      const hasPhase = o.phase !== undefined && o.phase !== null && isFiniteNumber(o.phase);
+      const phase = hasPhase ? ((o.phase % 1) + 1) % 1 : 0;
+      if (animate && !hasPhase) {
         out.push(
           '<style>@keyframes wt-ring-march{from{stroke-dashoffset:0}to{stroke-dashoffset:' +
             num(-circ) + '}}.wt-ring-march{animation:wt-ring-march ' + INDETERMINATE_SECONDS +
@@ -197,7 +203,8 @@ const WT_CORE = (() => {
         '<circle class="wt-ring-march" cx="' + cx + '" cy="' + cx + '" r="' + rr +
           '" fill="none" stroke="' + color + '" stroke-width="' + sw +
           '" stroke-linecap="round" transform="rotate(-90 ' + cx + ' ' + cx + ')"' +
-          ' stroke-dasharray="' + num(dash) + ' ' + num(circ - dash) + '" stroke-dashoffset="0"/>'
+          ' stroke-dasharray="' + num(dash) + ' ' + num(circ - dash) + '"' +
+          ' stroke-dashoffset="' + num(-circ * phase) + '"/>'
       );
     } else {
       const sweep = clamp(fraction * 360 - gapDeg, 0, 360);

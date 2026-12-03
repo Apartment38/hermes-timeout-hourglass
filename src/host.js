@@ -15,7 +15,7 @@ const WT_HOST = (() => {
   const SETTLE_TYPES = { 'clarify.request': 'clarify', 'approval.request': 'approval' };
   const EVENT_TYPES = ['clarify.request', 'approval.request', 'clarify.settled', 'approval.settled'];
   const POLL_MS = 3000;
-  const TICK_MS = 250;
+  const TICK_MS = 120;
   const PREVIEW_MS = 30000;
 
   function isFn(v) {

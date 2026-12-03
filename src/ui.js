@@ -16,6 +16,7 @@ const WT_UI = (function () {
   'use strict';
 
   /** Band labels, index === slot index === CORE.bandIndex(fraction). */
+  var MARCH_MS = 1500;
   var BAND_LABELS = ['100-75%', '75-50%', '50-25%', '25-0%'];
 
   /** Fallback swatch for `<input type="color">` when a slot holds a token. This is a
@@ -168,12 +169,17 @@ const WT_UI = (function () {
     function ringMarkup(size, stroke, fraction, color, animate) {
       if (typeof CORE.ringSvg !== 'function') return '';
       try {
+        var indeterminate = fraction === null || fraction === undefined;
         var out = CORE.ringSvg({
           size: size,
           stroke: stroke,
-          fraction: fraction === null || fraction === undefined ? null : clamp01(fraction),
+          fraction: indeterminate ? null : clamp01(fraction),
           color: color,
-          animate: animate !== false
+          animate: indeterminate ? false : animate !== false,
+          // One revolution per MARCH_MS, derived from the clock so the march is
+          // repainted with the rest of the ring. CSS keyframes were tried first and
+          // did not move in the Desktop renderer.
+          phase: indeterminate ? (Date.now() % MARCH_MS) / MARCH_MS : undefined
         });
         return safeSvg(out);
       } catch (e) {

@@ -121,7 +121,7 @@ const indeterminate = CORE.ringSvg({
   color: 'accent',
 });
 
-const html = `<!doctype html><meta charset="utf-8"><title>Hermes Timeout Hourglass preview</title>
+const html = `<!doctype html><meta charset="utf-8"><title>Hermes Timeout Meter preview</title>
 <style>
   :root{
     --ui-accent:#8b9dff; --ui-green:#5fd08a; --ui-yellow:#e8c25a; --ui-red:#ef6b6b;
@@ -148,7 +148,7 @@ const html = `<!doctype html><meta charset="utf-8"><title>Hermes Timeout Hourgla
   .overlay{position:absolute;top:-3px;left:-3px;pointer-events:none}
   .spin row{display:flex}
 </style>
-<h1>Hermes Timeout Hourglass — rendered from src/core.js + src/ui.js</h1>
+<h1>Hermes Timeout Meter — rendered from src/core.js + src/ui.js</h1>
 <div style="color:var(--ui-text-secondary)">Ring starts full; its clockwise end retreats toward 12 o'clock. Colour is the band for the remaining fraction.</div>
 ${grid}
 <h2>ChatChip (real component output)</h2>

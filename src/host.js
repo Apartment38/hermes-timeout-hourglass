@@ -1,4 +1,4 @@
-// WT_HOST — ctx wiring for the Hermes Timeout Hourglass desktop plugin.
+// WT_HOST — ctx wiring for the Hermes Timeout Meter desktop plugin.
 // Event/poll state machine, contributions, settings page, palette commands.
 // Pure of imports: every dependency arrives through deps so the same file can
 // run under the test harness and inside the concatenated bundle.
@@ -553,7 +553,7 @@ const WT_HOST = (() => {
         mount('chip', 'chip', {
           area: AREA_TOP,
           order: 25,
-          title: 'Hermes Timeout Hourglass',
+          title: 'Hermes Timeout Meter',
           data: { placement: 'chatChip' },
           render: live(chipView),
         });
@@ -563,7 +563,7 @@ const WT_HOST = (() => {
         mount('ring', 'ring', {
           area: AREA_ACTIONS,
           order: 25,
-          title: 'Hermes Timeout Hourglass ring',
+          title: 'Hermes Timeout Meter ring',
           data: { placement: 'sendRing' },
           render: live(ringView),
         });
@@ -620,8 +620,8 @@ const WT_HOST = (() => {
       if (!isFn(ctx.registerSettingsPage)) return;
       try {
         const res = ctx.registerSettingsPage({
-          id: 'hourglass',
-          title: 'Hermes Timeout Hourglass',
+          id: 'meter',
+          title: 'Hermes Timeout Meter',
           icon: 'timer',
           render: live(settingsView),
         });
@@ -634,17 +634,17 @@ const WT_HOST = (() => {
     function registerCommands() {
       mount('cmd-chip', 'toggle-chat-chip', paletteCommand(
         'toggle-chat-chip',
-        'Hermes Timeout Hourglass: toggle chat chip',
+        'Hermes Timeout Meter: toggle chat chip',
         () => toggleFlag('chatChip')
       ));
       mount('cmd-ring', 'toggle-send-ring', paletteCommand(
         'toggle-send-ring',
-        'Hermes Timeout Hourglass: toggle send ring',
+        'Hermes Timeout Meter: toggle send ring',
         () => toggleFlag('sendRing')
       ));
       mount('cmd-preview', 'preview', paletteCommand(
         'preview',
-        'Hermes Timeout Hourglass: preview a 30s wait',
+        'Hermes Timeout Meter: preview a 30s wait',
         () => previewWait(30)
       ));
     }

@@ -1,11 +1,11 @@
-// hermes-timeout-hourglass — generated bundle. Do not edit; edit src/ and run build.mjs.
+// hermes-timeout-meter — generated bundle. Do not edit; edit src/ and run build.mjs.
 import { atom, useValue, computed, PALETTE_AREA, COMPOSER_AREAS, host } from '@hermes/plugin-sdk';
 import { useRef, useEffect } from 'react';
 import { jsx } from 'react/jsx-runtime';
 
 // ---- src/core.js ----
 /**
- * WT_CORE — pure timing / preset / color logic + SVG string builder for the Hermes Timeout Hourglass plugin.
+ * WT_CORE — pure timing / preset / color logic + SVG string builder for the Hermes Timeout Meter plugin.
  *
  * No DOM, no React, no imports, no clock reads: every time-dependent helper takes `nowMs`.
  * The build step strips the trailing `export default` line and concatenates this IIFE into
@@ -294,7 +294,7 @@ const WT_CORE = (() => {
 
 // ---- src/ui.js ----
 /*
- * Hermes Timeout Hourglass — UI layer (WT_UI).
+ * Hermes Timeout Meter — UI layer (WT_UI).
  *
  * Runs inside the Hermes desktop renderer. This file is NOT compiled: no JSX
  * syntax, no local imports, no `react` import. Everything arrives through
@@ -747,7 +747,7 @@ const WT_UI = (function () {
       }
 
       return jsx('div', {
-        'data-wt-settings': 'hermes-timeout-hourglass',
+        'data-wt-settings': 'hermes-timeout-meter',
         style: {
           display: 'flex',
           flexDirection: 'column',
@@ -998,7 +998,7 @@ const WT_UI = (function () {
       }));
 
       return jsx('div', {
-        'data-wt-chip': 'hermes-timeout-hourglass',
+        'data-wt-chip': 'hermes-timeout-meter',
         role: 'status',
         'aria-live': 'polite',
         style: {
@@ -1144,7 +1144,7 @@ const WT_UI = (function () {
 
       return jsx('span', {
         ref: anchorRef,
-        'data-wt-anchor': 'hermes-timeout-hourglass',
+        'data-wt-anchor': 'hermes-timeout-meter',
         'aria-hidden': true,
         style: {
           display: 'inline-block',
@@ -1202,7 +1202,7 @@ const WT_UI = (function () {
 
     function STYLE() {
       return jsx('style', {
-        'data-wt-style': 'hermes-timeout-hourglass',
+        'data-wt-style': 'hermes-timeout-meter',
         dangerouslySetInnerHTML: { __html: CSS }
       });
     }
@@ -1222,7 +1222,7 @@ const WT_UI = (function () {
 })();
 
 // ---- src/host.js ----
-// WT_HOST — ctx wiring for the Hermes Timeout Hourglass desktop plugin.
+// WT_HOST — ctx wiring for the Hermes Timeout Meter desktop plugin.
 // Event/poll state machine, contributions, settings page, palette commands.
 // Pure of imports: every dependency arrives through deps so the same file can
 // run under the test harness and inside the concatenated bundle.
@@ -1777,7 +1777,7 @@ const WT_HOST = (() => {
         mount('chip', 'chip', {
           area: AREA_TOP,
           order: 25,
-          title: 'Hermes Timeout Hourglass',
+          title: 'Hermes Timeout Meter',
           data: { placement: 'chatChip' },
           render: live(chipView),
         });
@@ -1787,7 +1787,7 @@ const WT_HOST = (() => {
         mount('ring', 'ring', {
           area: AREA_ACTIONS,
           order: 25,
-          title: 'Hermes Timeout Hourglass ring',
+          title: 'Hermes Timeout Meter ring',
           data: { placement: 'sendRing' },
           render: live(ringView),
         });
@@ -1844,8 +1844,8 @@ const WT_HOST = (() => {
       if (!isFn(ctx.registerSettingsPage)) return;
       try {
         const res = ctx.registerSettingsPage({
-          id: 'hourglass',
-          title: 'Hermes Timeout Hourglass',
+          id: 'meter',
+          title: 'Hermes Timeout Meter',
           icon: 'timer',
           render: live(settingsView),
         });
@@ -1858,17 +1858,17 @@ const WT_HOST = (() => {
     function registerCommands() {
       mount('cmd-chip', 'toggle-chat-chip', paletteCommand(
         'toggle-chat-chip',
-        'Hermes Timeout Hourglass: toggle chat chip',
+        'Hermes Timeout Meter: toggle chat chip',
         () => toggleFlag('chatChip')
       ));
       mount('cmd-ring', 'toggle-send-ring', paletteCommand(
         'toggle-send-ring',
-        'Hermes Timeout Hourglass: toggle send ring',
+        'Hermes Timeout Meter: toggle send ring',
         () => toggleFlag('sendRing')
       ));
       mount('cmd-preview', 'preview', paletteCommand(
         'preview',
-        'Hermes Timeout Hourglass: preview a 30s wait',
+        'Hermes Timeout Meter: preview a 30s wait',
         () => previewWait(30)
       ));
     }
@@ -1958,8 +1958,8 @@ const __WT_UI_INSTANCE = WT_UI && typeof WT_UI.create === 'function'
   : WT_UI;
 
 const __WT_PLUGIN = {
-  id: 'hermes-timeout-hourglass',
-  name: 'Hermes Timeout Hourglass',
+  id: 'hermes-timeout-meter',
+  name: 'Hermes Timeout Meter',
   register(ctx) {
     if (!ctx || typeof ctx.register !== 'function') return null;
     const areaNames = {

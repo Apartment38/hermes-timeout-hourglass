@@ -1,4 +1,4 @@
-# Hermes Timeout Hourglass
+# Hermes Timeout Meter
 
 An animated timer for the Hermes desktop app that appears whenever the agent is
 blocked waiting on a human: answering a clarifying question, approving a command,
@@ -60,10 +60,10 @@ does not invent one: the ring stays full with a slow marching dash and the chip 
 ### From the repository
 
 ```bash
-hermes plugins install Apartment38/hermes-timeout-hourglass --enable
+hermes plugins install Apartment38/hermes-timeout-meter --enable
 ```
 
-The package lands in `$HERMES_HOME/plugins/hermes-timeout-hourglass/` with `plugin.yaml` and
+The package lands in `$HERMES_HOME/plugins/hermes-timeout-meter/` with `plugin.yaml` and
 `desktop/plugin.js`, and `--enable` turns the agent half on. One extra switch is needed:
 a package's Desktop half ships opt-in, so enable it once in **Capabilities ▸ Plugins**.
 After that the composer picks it up. If it does not, `⌘K` → **Reload desktop plugins**
@@ -73,7 +73,7 @@ forces a rescan.
 
 ```bash
 hermes plugins check-updates        # read-only: what has a newer pin upstream
-hermes plugins update hermes-timeout-hourglass    # re-clone the repository at its current HEAD
+hermes plugins update hermes-timeout-meter    # re-clone the repository at its current HEAD
 ```
 
 The Desktop half is re-copied whenever the package's `plugin.js` changes, so an update
@@ -88,7 +88,7 @@ auto-update` shows or sets unattended updates.
 ```
 
 This concatenates `src/` into `desktop/plugin.js` and copies it to
-`$HERMES_HOME/desktop-plugins/hermes-timeout-hourglass/plugin.js`. The desktop app watches that
+`$HERMES_HOME/desktop-plugins/hermes-timeout-meter/plugin.js`. The desktop app watches that
 directory and loads new plugins within a few seconds, with hot reload on every later
 save. Installed this way it is enabled immediately. If it does not appear, run `⌘K` →
 **Reload desktop plugins**.
@@ -99,9 +99,9 @@ that Electron stops adopting its own copy once the bytes diverge.
 
 ### Uninstall
 
-`hermes plugins remove hermes-timeout-hourglass` for the package install. For the checkout install,
+`hermes plugins remove hermes-timeout-meter` for the package install. For the checkout install,
 turn it off in **Settings → Plugins** and delete
-`~/.hermes/desktop-plugins/hermes-timeout-hourglass/`.
+`~/.hermes/desktop-plugins/hermes-timeout-meter/`.
 
 ## What it touches
 
@@ -124,14 +124,14 @@ Worth knowing before installing, in the terms the catalog asks plugins to disclo
 
 ## Using it
 
-Controls live in **Settings → Plugins → Hermes Timeout Hourglass**: two enable switches, the preset
+Controls live in **Settings → Plugins → Hermes Timeout Meter**: two enable switches, the preset
 row, the four colour slots, a live preview ring and a test button. The same actions
 are reachable from the command palette, which matters most while a prompt is actually
 blocking the composer:
 
-- `Hermes Timeout Hourglass: toggle chat chip`
-- `Hermes Timeout Hourglass: toggle send ring`
-- `Hermes Timeout Hourglass: preview a 30s wait`
+- `Hermes Timeout Meter: toggle chat chip`
+- `Hermes Timeout Meter: toggle send ring`
+- `Hermes Timeout Meter: preview a 30s wait`
 
 The preview command is the fastest way to see the timer without waiting for a real
 prompt.
@@ -201,8 +201,8 @@ one plain ESM file that may import only `@hermes/plugin-sdk`, `react` and
 syntax in the bundle would be a parse error.
 
 ```bash
-node --test src/*.test.mjs          # 44 tests: logic, components
-node --test harness/integration.test.mjs   # 9 tests: register(), events, toggles
+node --test src/*.test.mjs          # 45 tests: logic, components
+node --test harness/integration.test.mjs   # 12 tests: register(), events, toggles
 node scripts/preview.mjs            # writes preview.html
 ```
 

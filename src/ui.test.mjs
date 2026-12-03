@@ -1,5 +1,5 @@
 /*
- * UI contract tests for the Hermes Timeout Hourglass desktop plugin.
+ * UI contract tests for the Hermes Timeout Meter desktop plugin.
  *
  * Runs under plain `node --test` — no DOM, no React, no packages. `jsx` is a
  * stub that returns `{ type, props }`, and the hooks are inert. CORE is a stub
@@ -279,7 +279,7 @@ test('ChatChip: time, truncated detail, tone dot, dismiss', () => {
   };
   const tree = ui.ChatChip({ model });
 
-  assert.equal(tree.props['data-wt-chip'], 'hermes-timeout-hourglass');
+  assert.equal(tree.props['data-wt-chip'], 'hermes-timeout-meter');
   assert.equal(tree.props.style.display, 'flex');
   assert.equal(tree.props.style.overflow, 'hidden');
   const text = allText(tree);
@@ -487,7 +487,7 @@ test('hooks are only the injected ones (no react import, components are plain fu
     const tree = withDocument.SendRing({ model: { fraction: 0.4, slots: ['accent', 'green', 'yellow', 'red'] } });
     assert.ok(tree, 'anchor renders when a document exists');
     assert.equal(tree.type, 'span');
-    assert.equal(tree.props['data-wt-anchor'], 'hermes-timeout-hourglass');
+    assert.equal(tree.props['data-wt-anchor'], 'hermes-timeout-meter');
     const overlay = tree.props.children;
     assert.equal(overlay.props.style.position, 'absolute');
     assert.equal(overlay.props.style.pointerEvents, 'none');

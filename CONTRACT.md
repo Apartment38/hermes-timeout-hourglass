@@ -1,6 +1,6 @@
-# Hermes Timeout Hourglass: desktop plugin build contract
+# Hermes Timeout Meter: desktop plugin build contract
 
-A Hermes **desktop plugin** (`$HERMES_HOME/desktop-plugins/hermes-timeout-hourglass/plugin.js`) that shows an
+A Hermes **desktop plugin** (`$HERMES_HOME/desktop-plugins/hermes-timeout-meter/plugin.js`) that shows an
 animated countdown while the agent is blocked on a human.
 
 Constraints that shape everything:
@@ -151,9 +151,9 @@ by clamping to sane bounds. Never interpolate a raw settings string into markup.
    drop the generic wait.
 5. Register contributions, skipping any whose toggle is off and re-registering when it changes:
    `COMPOSER_AREAS.top` mounts `ChatChip` and `COMPOSER_AREAS.actions` mounts `SendRing`,
-   `ctx.registerSettingsPage({ id:'hourglass', title:'Hermes Timeout Hourglass', render:… })`,
-   two `PALETTE_AREA` commands: `Hermes Timeout Hourglass: toggle chat chip`, `Hermes Timeout Hourglass: toggle send ring`,
-   plus `Hermes Timeout Hourglass: preview a 30s wait` (installs a fake `generic`/deadline wait for 30 s).
+   `ctx.registerSettingsPage({ id: 'meter', title:'Hermes Timeout Meter', render:… })`,
+   two `PALETTE_AREA` commands: `Hermes Timeout Meter: toggle chat chip`, `Hermes Timeout Meter: toggle send ring`,
+   plus `Hermes Timeout Meter: preview a 30s wait` (installs a fake `generic`/deadline wait for 30 s).
 6. `ctx.onDispose`/`stop()` clears intervals, event disposers, and restores settings.
 
 ## Verification each agent must run

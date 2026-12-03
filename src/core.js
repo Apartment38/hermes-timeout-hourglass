@@ -1,5 +1,5 @@
 /**
- * WT_CORE — pure timing / preset / color logic + SVG string builder for the Hermes Timeout Hourglass plugin.
+ * WT_CORE — pure timing / preset / color logic + SVG string builder for the Hermes Timeout Meter plugin.
  *
  * No DOM, no React, no imports, no clock reads: every time-dependent helper takes `nowMs`.
  * The build step strips the trailing `export default` line and concatenates this IIFE into

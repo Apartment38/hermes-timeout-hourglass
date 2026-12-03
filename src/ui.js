@@ -1,5 +1,5 @@
 /*
- * Hermes Timeout Hourglass — UI layer (WT_UI).
+ * Hermes Timeout Meter — UI layer (WT_UI).
  *
  * Runs inside the Hermes desktop renderer. This file is NOT compiled: no JSX
  * syntax, no local imports, no `react` import. Everything arrives through
@@ -452,7 +452,7 @@ const WT_UI = (function () {
       }
 
       return jsx('div', {
-        'data-wt-settings': 'hermes-timeout-hourglass',
+        'data-wt-settings': 'hermes-timeout-meter',
         style: {
           display: 'flex',
           flexDirection: 'column',
@@ -703,7 +703,7 @@ const WT_UI = (function () {
       }));
 
       return jsx('div', {
-        'data-wt-chip': 'hermes-timeout-hourglass',
+        'data-wt-chip': 'hermes-timeout-meter',
         role: 'status',
         'aria-live': 'polite',
         style: {
@@ -849,7 +849,7 @@ const WT_UI = (function () {
 
       return jsx('span', {
         ref: anchorRef,
-        'data-wt-anchor': 'hermes-timeout-hourglass',
+        'data-wt-anchor': 'hermes-timeout-meter',
         'aria-hidden': true,
         style: {
           display: 'inline-block',
@@ -907,7 +907,7 @@ const WT_UI = (function () {
 
     function STYLE() {
       return jsx('style', {
-        'data-wt-style': 'hermes-timeout-hourglass',
+        'data-wt-style': 'hermes-timeout-meter',
         dangerouslySetInnerHTML: { __html: CSS }
       });
     }
